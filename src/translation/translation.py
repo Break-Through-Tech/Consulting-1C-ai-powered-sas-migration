@@ -313,6 +313,39 @@ def feedback_message(
     return "\n\n".join(parts)
 
 
+# how many times to send a rejected Stage 0 back to the model before giving up
+MAX_STAGE0_FIXES = 2
+
+
+def _fix_rejected_stage0(chat, python_code: str, usage, sas_name: str) -> str:
+    """
+    Run validate_stage0_loading; if it rejects the code (e.g. it uses globals()),
+    send the reason back in the same chat and ask for corrected code, up to
+    MAX_STAGE0_FIXES times. A rejection used to stop the whole pipeline run;
+    if every fix is also rejected, the last error is raised as before.
+    """
+    for fix in range(MAX_STAGE0_FIXES + 1):
+        try:
+            validate_stage0_loading(python_code)
+            return python_code
+        except ValueError as exc:
+            if fix == MAX_STAGE0_FIXES:
+                raise
+            reason = str(exc).replace(" Existing Stage 0 was not overwritten.", "")
+            print(f"    Stage 0 rejected ({reason}); asking for a fix ({fix + 1}/{MAX_STAGE0_FIXES})")
+            response = _send(chat, f"""Your translation of {sas_name} was rejected: {reason}
+
+Fix this and return the complete corrected Python code for this file (still
+without the input setup the translator adds). Do not use globals() at all:
+assign each dataset to an explicit variable named after the SAS dataset, for
+example measure_average_stddev_2025Jul = ..., instead of
+globals()[measure_mean] = .... Return only Python code.""", usage, f"fix rejected {sas_name}")
+            if not response.text or not response.text.strip():
+                raise RuntimeError(f"The model returned no fixed translation for {sas_name}") from exc
+            python_code = remove_markdown_fence(response.text)
+    return python_code
+
+
 def translate_sas_files(
     sas_files_dir: Path = SAS_FILES_DIR,
     output_dir: Path = OUTPUT_DIR,
@@ -418,7 +451,7 @@ and dependencies. Return only the Python code for this file."""
 
         python_code = remove_markdown_fence(response.text)
         if re.match(r"^0\s*[-_]", sas_path.stem):
-            validate_stage0_loading(python_code)
+            python_code = _fix_rejected_stage0(chat, python_code, usage, sas_path.name)
             python_code = f"{STAGE0_SETUP}\n{python_code.lstrip()}"
         required_imports = "import numpy as np\nimport pandas as pd"
         if required_imports not in python_code:
