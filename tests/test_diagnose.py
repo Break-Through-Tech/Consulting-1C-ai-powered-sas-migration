@@ -9,6 +9,7 @@ from unittest import mock
 from src.translation import diagnose as diagnose_module
 from src.translation import translation
 from src.reporting.token_usage import TokenUsageTracker
+from src.validation.validation import ValidationResult
 
 FILES = ["Star_Macros.sas", "0 - Standardize.sas", "1 - Group scores.sas"]
 OUTPUTS = [f"{Path(f).stem}.py" for f in FILES]
@@ -109,6 +110,30 @@ class DiagnoseTests(unittest.TestCase):
     def test_instruction_explains_how_outputs_are_found(self):
         self.assertIn("Writing CSV files never helps", diagnose_module.DIAGNOSIS_INSTRUCTION)
         self.assertIn("globals()", diagnose_module.DIAGNOSIS_INSTRUCTION)
+
+    def test_prompt_shows_example_mismatched_values(self):
+        failing = ValidationResult(
+            stage_name=OUTPUTS[2], variable_name="Star_2025jul", reference_path=None, passed=False,
+            row_count_actual=3, row_count_expected=3, key_column="provider_id",
+            column_comparisons={
+                "Star": {"passed": False, "mismatch_count": 110,
+                         "samples": [{"key": "010001", "actual": 2, "expected": 3}]},
+                "avg": {"passed": True, "mismatch_count": 0, "samples": []},
+            })
+        blamed_elsewhere = ValidationResult(
+            stage_name=OUTPUTS[2], variable_name="Process", reference_path=None, passed=False,
+            row_count_actual=1, row_count_expected=1,
+            column_comparisons={"Mean": {"passed": False, "mismatch_count": 1,
+                                         "samples": [{"key": 0, "actual": 9, "expected": 8}]}})
+        report = {OUTPUTS[2]: [f"[FAIL] {OUTPUTS[2]} :: Star_2025jul", "    columns with value differences: 1"]}
+        results = {OUTPUTS[2]: {"Star_2025jul": failing, "Process": blamed_elsewhere}}
+        models = FakeModels()
+        diagnose_module.diagnose(report, self.sas_dir, self.out_dir, client=SimpleNamespace(models=models),
+                                 results=results)
+        (prompt,) = models.prompts
+        self.assertIn("Star (110 mismatches): provider_id 010001: Python 2 vs SAS 3", prompt)
+        self.assertNotIn("avg (", prompt)       # passing column left out
+        self.assertNotIn("Process:", prompt)    # table not reported under this stage
 
     def test_no_issues_makes_no_calls(self):
         guidance, prompts = self.run_diagnose({"__coverage__": ["No Python output matched X.csv"]})

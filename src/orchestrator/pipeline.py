@@ -152,7 +152,7 @@ def translator_accepts_feedback() -> bool:
 
 
 def diagnose_issues(issue_report: dict[str, list[str]], usage: TokenUsageTracker,
-                    attempt: int) -> dict[str, str] | None:
+                    attempt: int, previous_results: dict[str, dict]) -> dict[str, str] | None:
     """
     Ask a model for the likely causes of the previous attempt's issues, and save
     its guidance as guidance.json in this attempt's folder. Runs before the
@@ -163,7 +163,7 @@ def diagnose_issues(issue_report: dict[str, list[str]], usage: TokenUsageTracker
         return None
     print(f"Diagnosing issues in {len(issue_report)} stage(s) before retranslating.")
     try:
-        guidance = diagnose(issue_report, usage=usage)
+        guidance = diagnose(issue_report, usage=usage, results=previous_results)
     except Exception as exc:
         print(f"Diagnosis failed ({type(exc).__name__}: {exc}); retrying with the raw issues only.")
         return None
@@ -174,7 +174,7 @@ def diagnose_issues(issue_report: dict[str, list[str]], usage: TokenUsageTracker
 
 
 def call_translator(issue_report: dict[str, list[str]], usage: TokenUsageTracker,
-                    attempt: int) -> None:
+                    attempt: int, previous_results: dict[str, dict]) -> None:
     """
     Translate all stages. The first attempt has no issue report; on a retry,
     pass the previous attempt's issues so the translator can make targeted
@@ -185,7 +185,7 @@ def call_translator(issue_report: dict[str, list[str]], usage: TokenUsageTracker
     if not issue_report:
         translate_sas_files(usage=usage)
     elif translator_accepts_feedback():
-        guidance = diagnose_issues(issue_report, usage, attempt)
+        guidance = diagnose_issues(issue_report, usage, attempt, previous_results)
         print(f"Retranslating with feedback on {len(issue_report)} stage(s)"
               + (f" and guidance for {len(guidance)}." if guidance else "."))
         translate_sas_files(feedback=issue_report, guidance=guidance, usage=usage)
@@ -280,6 +280,7 @@ def restore_attempt(attempt_dir: Path) -> None:
 
 attempt = 1
 issue_report = {}             # empty on the first attempt; filled from each attempt's failures
+all_results = {}              # the last attempt's ValidationResults, by stage; used to diagnose a retry
 previous_failure_count = None  # failure count from the last attempt, to detect a retry that didn't help
 best = None                    # (attempt, failure_count, saved attempt folder) with the fewest failures
 TRANSLATION_MODE = ("skipped (existing translated files)" if SKIP_TRANSLATION_FOR_TESTING
@@ -297,7 +298,7 @@ while attempt <= MAX_ATTEMPTS:
         print("SKIP_TRANSLATION_FOR_TESTING is on — using existing files in translated_files/, no API call made.")
     else:
         try:
-            call_translator(issue_report, usage, attempt)
+            call_translator(issue_report, usage, attempt, all_results)
             translation_seconds = round(time.perf_counter() - attempt_start, 2)
         except Exception:
             # tokens spent before the failure still count; save them before stopping

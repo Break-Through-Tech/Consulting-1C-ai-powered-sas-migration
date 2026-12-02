@@ -40,6 +40,9 @@ from .translation import (
 
 COVERAGE_KEY = "__coverage__"
 MAX_ISSUE_LINES = 60
+# example mismatches shown to the diagnosis model, per failing table
+MAX_DETAIL_COLUMNS = 8
+MAX_DETAIL_SAMPLES = 5
 
 DIAGNOSIS_INSTRUCTION = """
 You are an expert in both SAS and Python/pandas, debugging a SAS-to-Python
@@ -117,6 +120,43 @@ def split_by_file(text: str, output_filename: str, macros_filename: str | None) 
     return {name: "\n".join(parts) for name, parts in sections.items()}
 
 
+def _short(value) -> str:
+    text = "missing" if value is None else repr(value)
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
+def mismatch_details(stage_results: dict | None, issues: list[str]) -> list[str]:
+    """
+    Example mismatched values (Python vs SAS) for the failing tables of one
+    stage, taken from the ValidationResults' per-column samples. The issue
+    report only gives counts ("Star: 110 mismatches"); actual values let the
+    model see patterns, e.g. every star off by one, or labels in a different
+    case. Only tables reported under this stage in `issues` are included, so a
+    table blamed on an earlier stage isn't repeated here.
+    """
+    if not stage_results:
+        return []
+    lines = []
+    for variable_name, result in stage_results.items():
+        if getattr(result, "passed", True) or f"[FAIL] {result.stage_name} :: {variable_name}" not in issues:
+            continue
+        failing = [(name, c) for name, c in (result.column_comparisons or {}).items()
+                   if not c.get("passed", True) and c.get("samples")]
+        if not failing:
+            continue
+        lines.append(f"{variable_name}:")
+        for name, comparison in failing[:MAX_DETAIL_COLUMNS]:
+            examples = "; ".join(
+                f"{result.key_column or 'row'} {sample.get('key')}: "
+                f"Python {_short(sample.get('actual'))} vs SAS {_short(sample.get('expected'))}"
+                for sample in comparison["samples"][:MAX_DETAIL_SAMPLES]
+            )
+            lines.append(f"  {name} ({comparison.get('mismatch_count')} mismatches): {examples}")
+        if len(failing) > MAX_DETAIL_COLUMNS:
+            lines.append(f"  ... and {len(failing) - MAX_DETAIL_COLUMNS} more column(s) with differences")
+    return lines
+
+
 def diagnosis_prompt(
     output_filename: str,
     sas_source: str,
@@ -125,11 +165,15 @@ def diagnosis_prompt(
     coverage_issues: list[str],
     shared_code: str | None = None,
     shared_sas: str | None = None,
+    details: list[str] | None = None,
 ) -> str:
     """The request for one file: its issues, its SAS source and its Python translation."""
     parts = [f"Diagnose the validation problems in {output_filename}.",
              "Problems found when its outputs were compared with the SAS output:\n"
              + _format_issues(issues, MAX_ISSUE_LINES)]
+    if details:
+        parts.append("Example mismatched values (Python output vs SAS output); look for a "
+                     "pattern in them:\n" + "\n".join(details))
     if coverage_issues:
         parts.append("SAS outputs that no Python file produced at all (mention them only if "
                      "this file should have created them):\n"
@@ -150,6 +194,7 @@ def diagnose(
     translated_dir: Path = OUTPUT_DIR,
     usage=None,
     client=None,
+    results: dict[str, dict] | None = None,
 ) -> dict[str, str]:
     """
     Return {translated filename: diagnosis text} for every translated file in
@@ -164,6 +209,8 @@ def diagnose(
     the raw issues for it.
 
     usage: optional reporting.token_usage.TokenUsageTracker for the API calls.
+    results: optional {stage: {variable: ValidationResult}} from the attempt
+    that produced issue_report; used to show example mismatched values.
     """
     sas_files = sorted(sas_files_dir.glob("*.sas"), key=sas_file_sort_key)
     output_filenames = [f"{p.stem}.py" for p in sas_files]
@@ -199,6 +246,7 @@ def diagnose(
             name, read_sas_source(sas_files[index - 1]), code, issue_report[name], coverage_issues,
             shared_code=shared_code if index != 1 else None,
             shared_sas=shared_sas if index != 1 else None,
+            details=mismatch_details((results or {}).get(name), issue_report[name]),
         )
         label = f"diagnose {name}"
         start = time.perf_counter()
