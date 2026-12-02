@@ -139,7 +139,7 @@ these files exist:
 python -m unittest discover -s tests -t .
 ```
 
-Expected result: `Ran 26 tests ... OK`. The tests use fake data and a fake
+Expected result: `Ran 32 tests ... OK`. The tests use fake data and a fake
 Gemini client, so they make no API calls.
 
 ### Step 7: Run the pipeline
@@ -159,7 +159,9 @@ With `SKIP_TRANSLATION_FOR_TESTING = True`, it runs the Python files already in
 **Mode B: translate fresh from SAS, then validate.** Set
 `SKIP_TRANSLATION_FOR_TESTING = False` and add your API key (Step 4). The
 pipeline sends each SAS file to Gemini, writes new Python files, validates
-them, and retries with feedback on what failed, up to `MAX_ATTEMPTS` times.
+them, and retries with feedback on what failed, up to `MAX_ATTEMPTS` times. On a retry, each file's
+request includes the validation problems found in its outputs and its previous
+translation, so the model fixes the code instead of starting over.
 
 > ⚠️ **Mode B overwrites `src/translation/translated_files/`.** The files in
 > the repo were hand-fixed and verified to match SAS exactly, and a fresh
