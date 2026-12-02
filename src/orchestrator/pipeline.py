@@ -108,10 +108,15 @@ def clear_stage_modules() -> None:
 def build_issue_report(all_results: dict[str, dict]) -> dict[str, list[str]]:
     """
     Turn raw ValidationResults into a readable, per-stage list of issue
-    descriptions, suitable for showing a person or passing back into a
-    (future) feedback-aware translation call.
+    descriptions, suitable for showing a person and for passing back into the
+    translator as feedback on a retry (issue #32).
+
+    Later stages load earlier ones, so a table made in stage 1 is validated
+    again in stage 2. Each failing table is reported only under the first stage
+    (in run order) where it failed, so the fix is asked of the file that made it.
     """
     issues_by_stage = {}
+    reported_tables = set()
     for stage_name, stage_result in all_results.items():
         stage_issues = []
         for variable_name, result in stage_result.items():
@@ -119,6 +124,11 @@ def build_issue_report(all_results: dict[str, dict]) -> dict[str, list[str]]:
             # crash is already reported against the stage that caused it
             if result.passed or variable_name == "__blocked__":
                 continue
+            if variable_name not in ("__execution__",) and stage_name != "__coverage__":
+                table = variable_name.lower()
+                if table in reported_tables:
+                    continue
+                reported_tables.add(table)
             if variable_name == "__execution__":
                 # row/column counts are meaningless for a stage that crashed; the error is what matters
                 stage_issues.append("crashed while running: " + " | ".join(n.strip() for n in result.notes))
@@ -130,7 +140,7 @@ def build_issue_report(all_results: dict[str, dict]) -> dict[str, list[str]]:
 
 
 def translator_accepts_feedback() -> bool:
-    """True once translate_sas_files() has a `feedback` parameter (issue #32)."""
+    """True when translate_sas_files() has a `feedback` parameter (added for issue #32)."""
     return "feedback" in inspect.signature(translate_sas_files).parameters
 
 
@@ -138,7 +148,8 @@ def call_translator(issue_report: dict[str, list[str]], usage: TokenUsageTracker
     """
     Translate all stages. The first attempt has no issue report; on a retry,
     pass the previous attempt's issues so the translator can make targeted
-    fixes. Until #32 adds the `feedback` parameter, fall back to a blind retry.
+    fixes (issue #32). If the translator has no `feedback` parameter, fall back
+    to a blind retry.
     Token counts for every API call are recorded into `usage`.
     """
     if not issue_report:

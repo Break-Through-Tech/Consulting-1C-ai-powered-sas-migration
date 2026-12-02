@@ -237,15 +237,92 @@ def _send(chat, message: str, usage, label: str):
     return response
 
 
+MAX_ISSUE_LINES_PER_FILE = 60
+MAX_ISSUE_LINES_TOTAL = 150
+MAX_ISSUE_LINE_CHARS = 300
+
+
+def _format_issues(lines: list[str], limit: int) -> str:
+    """Bullet list of issue lines, each shortened, capped at `limit` lines."""
+    shown = [line.strip() for line in lines if line.strip()]
+    text = "\n".join(
+        "- " + (line if len(line) <= MAX_ISSUE_LINE_CHARS else line[:MAX_ISSUE_LINE_CHARS] + "...")
+        for line in shown[:limit]
+    )
+    if len(shown) > limit:
+        text += f"\n- ... and {len(shown) - limit} more issue line(s)"
+    return text
+
+
+def strip_generated_code(python_code: str, index: int, output_filenames: list[str]) -> str:
+    """
+    Remove what the translator itself added to a file (the previous-stage loader,
+    the Stage 0 input setup, the required imports), leaving the code the model
+    wrote, so it can be shown back to the model on a retry.
+    """
+    code = python_code
+    if index > 1:
+        code = code.replace(previous_stage_loader(output_filenames[index - 2], index - 2), "", 1)
+    code = code.replace(STAGE0_SETUP, "", 1)
+    required_imports = "import numpy as np\nimport pandas as pd"
+    if code.lstrip().startswith(required_imports):
+        code = code.lstrip()[len(required_imports):]
+    return code.strip()
+
+
+def feedback_message(
+    feedback: dict[str, list[str]],
+    output_filename: str,
+    output_filenames: list[str],
+    previous_code: str | None,
+    first_file: bool,
+) -> str:
+    """
+    The retry section added to one file's translation request: the validation
+    issues blamed on this file, the full issue report (first file only, since
+    a bug in shared macros can surface in any later stage), and the previous
+    translation of this file so the model can fix it rather than start over.
+    """
+    own = feedback.get(output_filename, [])
+    parts = ["RETRY: your previous translation was run and its outputs were "
+             "compared with the real SAS output. Fix the problems below."]
+    if first_file:
+        everything = []
+        for stage, lines in feedback.items():
+            label = "general" if stage not in output_filenames else stage
+            everything.extend(f"[{label}] {line}" for line in lines)
+        parts.append("Full validation report for the previous attempt (some problems in later "
+                     "stages can be caused by functions defined in this file):\n"
+                     + _format_issues(everything, MAX_ISSUE_LINES_TOTAL))
+    if own:
+        parts.append(f"Problems found in the outputs of {output_filename}:\n"
+                     + _format_issues(own, MAX_ISSUE_LINES_PER_FILE))
+    else:
+        parts.append(f"No validation problems were attributed to {output_filename}. Keep its "
+                     "previous translation unless the problems above require changing it.")
+    if previous_code:
+        parts.append(f"Your previous translation of this file (without the setup and loader "
+                     f"lines the translator adds itself):\n```python\n{previous_code}\n```")
+    parts.append("Return the complete corrected Python code for this file, not a diff.")
+    return "\n\n".join(parts)
+
+
 def translate_sas_files(
     sas_files_dir: Path = SAS_FILES_DIR,
     output_dir: Path = OUTPUT_DIR,
     usage=None,
+    feedback: dict[str, list[str]] | None = None,
 ) -> list[Path]:
     """Translate every SAS file in dependency order using one persistent chat.
 
     usage: optional reporting.token_usage.TokenUsageTracker; every API call's
     token counts are recorded into it (including calls made before an error).
+    feedback: optional issue report from the previous attempt's validation,
+    {translated filename (e.g. "1 - ....py") or other key: [issue lines]}, as
+    built by orchestrator.pipeline.build_issue_report. When given, each file's
+    request includes its problems and its previous translation (read from
+    output_dir before it is overwritten), so the model fixes the code instead
+    of translating blind (issue #32).
     """
     sas_files = sorted(sas_files_dir.glob("*.sas"), key=sas_file_sort_key)
     if not sas_files:
@@ -313,6 +390,16 @@ the module is loaded; later stages will load this file and reuse its public name
 
 Use the existing conversation history to preserve shared names, definitions,
 and dependencies. Return only the Python code for this file."""
+
+        if feedback:
+            previous_path = output_dir / output_filenames[index - 1]
+            previous_code = None
+            if previous_path.exists():
+                previous_code = strip_generated_code(
+                    previous_path.read_text(encoding="utf-8"), index, output_filenames)
+            message += "\n\n" + feedback_message(
+                feedback, output_filenames[index - 1], output_filenames, previous_code,
+                first_file=index == 1)
 
         response = _send(chat, message, usage, f"translate {sas_path.name}")
         if not response.text or not response.text.strip():
