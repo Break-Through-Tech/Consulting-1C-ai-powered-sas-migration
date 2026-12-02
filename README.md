@@ -10,7 +10,7 @@
 |-------------------|---------------|--------------------------------------------------------------------------|
 | Jake Cordon       | @taylornguyen | Building validation module                                               |
 | Asmita Dulla      | @asmitadulla  | Pipeline connecting translation and validation                           |
-| Karina Gonzalez   | @jramirez     | Generating comparison outputs between SAS input and Python output        |
+| Karina Gonzalez   | @Karinag08   | Generating comparison outputs between SAS input and Python output        |
 | Rona Liu-Zhong    | @aminahassan  | Pipeline connecting translation and validation                           |
 | Donovon Mott      | @MochiMunching| Reviewing validation and optimization                                    |
 | Erica Muragaki    | @emuragaki    | Building translation module                                              |
