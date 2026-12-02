@@ -14,7 +14,7 @@
 | Rona Liu-Zhong    | @aminahassan  | Pipeline connecting translation and validation                           |
 | Donovon Mott      | @MochiMunching| Reviewing validation and optimization                                    |
 | Erica Muragaki    | @emuragaki    | Building translation module                                              |
-| Kimberly Rodriguez| @chrispark    | Generating comparison outputs between SAS input and Python output        |
+| Kimberly Rodriguez| @Kimberlyyv   | Generating comparison outputs between SAS input and Python output        |
 | Amanda Wachuku    | @amandawachuku| Building translation module                                              |
 
 ---
