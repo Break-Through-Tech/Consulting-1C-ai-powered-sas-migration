@@ -8,13 +8,13 @@
 
 | Name              | GitHub Handle | Contribution                                                             |
 |-------------------|---------------|--------------------------------------------------------------------------|
-| Jake Cordon       | @Jtec0131     | Building validation module                                               |
+| Jake Cordon       | @taylornguyen | Building validation module                                               |
 | Asmita Dulla      | @asmitadulla  | Pipeline connecting translation and validation                           |
-| Karina Gonzalez   | @Karinag08    | Generating comparison outputs between SAS input and Python output        |
+| Karina Gonzalez   | @jramirez     | Generating comparison outputs between SAS input and Python output        |
 | Rona Liu-Zhong    | @aminahassan  | Pipeline connecting translation and validation                           |
 | Donovon Mott      | @MochiMunching| Reviewing validation and optimization                                    |
 | Erica Muragaki    | @emuragaki    | Building translation module                                              |
-| Kimberly Rodriguez| @chrispark    | Generating comparison outputs between SAS input and Python output        |
+| Kimberly Rodriguez| @Kimberlyyv   | Generating comparison outputs between SAS input and Python output        |
 | Amanda Wachuku    | @amandawachuku| Building translation module                                              |
 
 ---
@@ -392,11 +392,8 @@ conversion.
 
 ## 🚀 **Next Steps**
 
-**You might consider addressing the following (as applicable):**
-
-* What are some of the limitations of your model?
-* What would you do differently with more time/resources?
-* What additional datasets or techniques would you explore?
+* We would want to expand our model and testing to other SAS scripts to be able to translate any SAS code into Python.
+* We could expand to other input and output code languages, such as translating COBOL, or outputting Rust.
 
 ---
 
@@ -417,4 +414,4 @@ Cite relevant papers, articles, or resources that supported your project.
 
 ## 🙏 **Acknowledgements** (Optional but encouraged)
 
-Thank your Challenge Advisor, host company representatives, TA, and others who supported your project.
+We thank our Challenge Advisor Parker Malek, company representatives at ABT Global, our mentor Ananya Devarakonda, and Break Through Tech for their support on our project.
