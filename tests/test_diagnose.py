@@ -72,7 +72,6 @@ class DiagnoseTests(unittest.TestCase):
                   "__coverage__": ["No Python output matched PTEXP.csv"]}
         _, (prompt,) = self.run_diagnose(report)
         self.assertIn("12 rows mismatched", prompt)
-        self.assertIn("No Python output matched PTEXP.csv", prompt)
         self.assertIn(f"sas for {FILES[2]}", prompt)
         self.assertIn("scores = grp_score(all_data)", prompt)
         self.assertNotIn("_previous_module", prompt)  # loader stripped
@@ -134,6 +133,50 @@ class DiagnoseTests(unittest.TestCase):
         self.assertIn("Star (110 mismatches): provider_id 010001: Python 2 vs SAS 3", prompt)
         self.assertNotIn("avg (", prompt)       # passing column left out
         self.assertNotIn("Process:", prompt)    # table not reported under this stage
+
+    def write_creating_sas(self):
+        """Stage 0 makes a temporary PtExp and sets a %LET; stage 1 creates the permanent outputs."""
+        (self.sas_dir / FILES[1]).write_text(
+            "%LET year = 2025;\n%LET RESULTS=R.Star_&year.Jul;\nDATA PtExp; set x; run;\n")
+        (self.sas_dir / FILES[2]).write_text(
+            "/* outputs R.Star_2025Jul */\n%grp_score(a, PtExp, m, n, R.PtExp);\n"
+            "data &RESULTS; set y; run;\nproc means data=R.PtExp; run;\n")
+        (self.out_dir / OUTPUTS[1]).write_text("y = 1\n")
+
+    def test_coverage_gaps_go_to_the_file_that_creates_them(self):
+        self.write_creating_sas()
+        report = {OUTPUTS[1]: ["[FAIL] crash in stage 0"], OUTPUTS[2]: ["[FAIL] crash in stage 1"],
+                  "__coverage__": ["[FAIL] __coverage__ :: PTEXP.csv", "    note: No Python output matched",
+                                   "[FAIL] __coverage__ :: STAR_2025JUL.csv"]}
+        _, prompts = self.run_diagnose(report)
+        stage0 = next(p for p in prompts if f"problems in {OUTPUTS[1]}." in p)
+        stage1 = next(p for p in prompts if f"problems in {OUTPUTS[2]}." in p)
+        self.assertNotIn("PTEXP", stage0)  # only a temporary WORK PtExp there
+        self.assertNotIn("STAR_2025JUL", stage0)  # stage 0 only defines the %LET
+        self.assertIn("PTEXP: no module-level DataFrame named PTEXP", stage1)
+        self.assertIn("STAR_2025JUL: no module-level DataFrame", stage1)  # via data &RESULTS
+
+    def test_file_with_only_coverage_gaps_is_diagnosed_only_if_it_ran(self):
+        self.write_creating_sas()
+        report = {"__coverage__": ["[FAIL] __coverage__ :: PTEXP.csv"]}
+        ran = {OUTPUTS[2]: {}}
+        blocked = {OUTPUTS[2]: {"__blocked__": object()}}
+        for results, expected_calls in ((ran, 1), (blocked, 0), (None, 0)):
+            models = FakeModels()
+            diagnose_module.diagnose(report, self.sas_dir, self.out_dir,
+                                     client=SimpleNamespace(models=models), results=results)
+            self.assertEqual(len(models.prompts), expected_calls, results)
+
+    def test_real_sas_outputs_are_assigned_to_their_stages(self):
+        files = sorted(translation.SAS_FILES_DIR.glob("*.sas"), key=translation.sas_file_sort_key)
+        names = [f"{p.stem}.py" for p in files]
+        tables = ["LESS100_MEASURE", "MEASURE_AVERAGE_STDDEV_2025JUL", "STD_DATA_2025JUL_ANALYSIS",
+                  "OUTCOME_MORTALITY", "OUTCOME_READMISSION", "OUTCOME_SAFETY", "PROCESS", "PTEXP",
+                  "NATIONAL_AVERAGE_2025JUL", "STAR_2025JUL"]
+        assigned = diagnose_module.assign_coverage_gaps(
+            [f"[FAIL] __coverage__ :: {t}.csv" for t in tables], files, names)
+        stage_of = {line.split(":")[0]: name[0] for name, lines in assigned.items() for line in lines}
+        self.assertEqual(stage_of, {t: ("0" if i < 3 else "1" if i < 8 else "2") for i, t in enumerate(tables)})
 
     def test_no_issues_makes_no_calls(self):
         guidance, prompts = self.run_diagnose({"__coverage__": ["No Python output matched X.csv"]})

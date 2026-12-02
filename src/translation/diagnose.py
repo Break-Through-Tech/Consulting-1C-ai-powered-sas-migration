@@ -157,6 +157,78 @@ def mismatch_details(stage_results: dict | None, issues: list[str]) -> list[str]
     return lines
 
 
+SAS_LET = re.compile(r"%let\s+(\w+)\s*=\s*([^;]*);", re.IGNORECASE)
+SAS_MACRO_REF = re.compile(r"&(\w+)\.?")
+SAS_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
+COVERAGE_TABLE = re.compile(r"^\[FAIL\] __coverage__ :: (.+?)(?:\.csv)?\s*$", re.IGNORECASE)
+
+
+def _expand_sas_macros(text: str, macro_vars: dict[str, str]) -> str:
+    """Replace &name / &name. references with their %LET values (a few passes for nesting)."""
+    for _ in range(4):
+        expanded = SAS_MACRO_REF.sub(lambda m: macro_vars.get(m.group(1).lower(), m.group(0)), text)
+        if expanded == text:
+            break
+        text = expanded
+    return text
+
+
+def creates_dataset(sas_text: str, dataset: str) -> bool:
+    """
+    True if this (comment-stripped, macro-expanded) SAS text creates `dataset`
+    as a permanent library dataset (R.name, not a temporary WORK one): a DATA
+    step writing it, an OUT= option, or a macro call whose last argument is it,
+    such as %grp_score(..., R.Outcome_mortality). The SAS outputs we compare
+    against are the permanent ones; stage 0 also makes temporary datasets with
+    the same names (DATA PtExp). Reading it (SET, MERGE, DATA=) doesn't count.
+    """
+    name = re.escape(dataset)
+    library = r"(?!work\.)\w+\."
+    patterns = (
+        rf"\bdata\s+{library}{name}\b(?!\s*=)",
+        rf"\bout\s*=\s*{library}{name}\b",
+        rf"%\w+\s*\([^;]*,\s*{library}{name}\s*\)",
+    )
+    return any(re.search(pattern, sas_text, re.IGNORECASE) for pattern in patterns)
+
+
+def assign_coverage_gaps(coverage_issues: list[str], sas_files: list[Path],
+                         output_filenames: list[str]) -> dict[str, list[str]]:
+    """
+    {translated filename: coverage lines} giving each missing SAS output to the
+    first SAS program that creates it, after expanding %LET macro variables
+    (e.g. data &RESULTS -> data R.Star_2025Jul). Telling every file about every
+    missing output made the model add later stages' code to stage 0, so a gap
+    whose creator can't be found is left out of the diagnosis entirely (the
+    translator still sees it in the raw feedback).
+    """
+    sources = [SAS_BLOCK_COMMENT.sub(" ", read_sas_source(path)) for path in sas_files]
+    macro_vars: dict[str, str] = {}
+    for source in sources:
+        for name, value in SAS_LET.findall(source):
+            macro_vars[name.lower()] = value.strip()
+    macro_vars = {name: _expand_sas_macros(value, macro_vars) for name, value in macro_vars.items()}
+    expanded = [_expand_sas_macros(source, macro_vars) for source in sources]
+
+    assigned: dict[str, list[str]] = {}
+    for line in coverage_issues:
+        match = COVERAGE_TABLE.match(line.strip())
+        if not match:
+            continue
+        dataset = match.group(1)
+        for filename, source in zip(output_filenames, expanded):
+            if creates_dataset(source, dataset):
+                assigned.setdefault(filename, []).append(
+                    f"{dataset}: no module-level DataFrame named {dataset} existed after the run")
+                break
+    return assigned
+
+
+def _stage_ran(stage_results: dict | None) -> bool:
+    """True if a stage ran to the end (it wasn't blocked and didn't crash)."""
+    return stage_results is not None and not ({"__blocked__", "__execution__"} & set(stage_results))
+
+
 def diagnosis_prompt(
     output_filename: str,
     sas_source: str,
@@ -168,15 +240,16 @@ def diagnosis_prompt(
     details: list[str] | None = None,
 ) -> str:
     """The request for one file: its issues, its SAS source and its Python translation."""
-    parts = [f"Diagnose the validation problems in {output_filename}.",
-             "Problems found when its outputs were compared with the SAS output:\n"
-             + _format_issues(issues, MAX_ISSUE_LINES)]
+    parts = [f"Diagnose the validation problems in {output_filename}."]
+    if issues:
+        parts.append("Problems found when its outputs were compared with the SAS output:\n"
+                     + _format_issues(issues, MAX_ISSUE_LINES))
     if details:
         parts.append("Example mismatched values (Python output vs SAS output); look for a "
                      "pattern in them:\n" + "\n".join(details))
     if coverage_issues:
-        parts.append("SAS outputs that no Python file produced at all (mention them only if "
-                     "this file should have created them):\n"
+        parts.append("SAS datasets that THIS file's SAS program creates, but that this file's "
+                     "Python translation did not produce:\n"
                      + _format_issues(coverage_issues, MAX_ISSUE_LINES))
     parts.append(f"SAS source:\n```sas\n{sas_source}\n```")
     parts.append(f"Python translation:\n```python\n{python_code}\n```")
@@ -201,8 +274,10 @@ def diagnose(
     issue_report. Must run before the next translation overwrites
     translated_dir, since it reads the previous attempt's code from there.
 
-    Coverage gaps ("__coverage__") belong to no single file, so they are given
-    to every file's diagnosis as context but get no entry of their own. Fixes
+    Coverage gaps ("__coverage__", SAS outputs no stage produced) go only to the
+    file whose SAS program creates that dataset (see assign_coverage_gaps). A
+    file with only coverage gaps is diagnosed only if it ran to the end, since a
+    stage that crashed or was blocked by a crash is fixed by fixing the crash. Fixes
     the model places in the shared macros are routed to Star_Macros.py's entry,
     even though the problem showed up in a stage file. A file whose diagnosis
     call fails or returns nothing is left out, so the translator falls back to
@@ -214,7 +289,7 @@ def diagnose(
     """
     sas_files = sorted(sas_files_dir.glob("*.sas"), key=sas_file_sort_key)
     output_filenames = [f"{p.stem}.py" for p in sas_files]
-    coverage_issues = issue_report.get(COVERAGE_KEY, [])
+    coverage_by_file = assign_coverage_gaps(issue_report.get(COVERAGE_KEY, []), sas_files, output_filenames)
 
     def python_code(index: int) -> str | None:
         path = translated_dir / output_filenames[index - 1]
@@ -228,7 +303,11 @@ def diagnose(
     shared_sas = read_sas_source(sas_files[0]) if has_macros else None
     macros_filename = output_filenames[0] if has_macros else None
 
-    targets = [(i, name) for i, name in enumerate(output_filenames, start=1) if issue_report.get(name)]
+    targets = [
+        (i, name) for i, name in enumerate(output_filenames, start=1)
+        if issue_report.get(name)
+        or (coverage_by_file.get(name) and _stage_ran((results or {}).get(name)))
+    ]
     if not targets:
         return {}
 
@@ -243,10 +322,11 @@ def diagnose(
             print(f"    diagnose {name}: skipped, no previous translation to read")
             continue
         prompt = diagnosis_prompt(
-            name, read_sas_source(sas_files[index - 1]), code, issue_report[name], coverage_issues,
+            name, read_sas_source(sas_files[index - 1]), code, issue_report.get(name, []),
+            coverage_by_file.get(name, []),
             shared_code=shared_code if index != 1 else None,
             shared_sas=shared_sas if index != 1 else None,
-            details=mismatch_details((results or {}).get(name), issue_report[name]),
+            details=mismatch_details((results or {}).get(name), issue_report.get(name, [])),
         )
         label = f"diagnose {name}"
         start = time.perf_counter()
