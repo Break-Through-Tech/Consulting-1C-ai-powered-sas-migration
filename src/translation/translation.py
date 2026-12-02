@@ -276,11 +276,13 @@ def feedback_message(
     output_filenames: list[str],
     previous_code: str | None,
     first_file: bool,
+    guidance: str | None = None,
 ) -> str:
     """
     The retry section added to one file's translation request: the validation
     issues blamed on this file, the full issue report (first file only, since
-    a bug in shared macros can surface in any later stage), and the previous
+    a bug in shared macros can surface in any later stage), an optional
+    diagnosis of those issues (from translation.diagnose), and the previous
     translation of this file so the model can fix it rather than start over.
     """
     own = feedback.get(output_filename, [])
@@ -300,6 +302,10 @@ def feedback_message(
     else:
         parts.append(f"No validation problems were attributed to {output_filename}. Keep its "
                      "previous translation unless the problems above require changing it.")
+    if guidance:
+        # after the raw issues on purpose: they are the ground truth, the diagnosis is a suggestion
+        parts.append("Diagnosis of the likely causes and fixes (suggestions from a reviewer; "
+                     "the problems listed above are the ground truth):\n" + guidance.strip())
     if previous_code:
         parts.append(f"Your previous translation of this file (without the setup and loader "
                      f"lines the translator adds itself):\n```python\n{previous_code}\n```")
@@ -312,6 +318,7 @@ def translate_sas_files(
     output_dir: Path = OUTPUT_DIR,
     usage=None,
     feedback: dict[str, list[str]] | None = None,
+    guidance: dict[str, str] | None = None,
 ) -> list[Path]:
     """Translate every SAS file in dependency order using one persistent chat.
 
@@ -323,6 +330,9 @@ def translate_sas_files(
     request includes its problems and its previous translation (read from
     output_dir before it is overwritten), so the model fixes the code instead
     of translating blind (issue #32).
+    guidance: optional {translated filename: diagnosis text} from
+    translation.diagnose.diagnose. Only used together with feedback; each
+    file's diagnosis is shown after its raw issues.
     """
     sas_files = sorted(sas_files_dir.glob("*.sas"), key=sas_file_sort_key)
     if not sas_files:
@@ -399,7 +409,8 @@ and dependencies. Return only the Python code for this file."""
                     previous_path.read_text(encoding="utf-8"), index, output_filenames)
             message += "\n\n" + feedback_message(
                 feedback, output_filenames[index - 1], output_filenames, previous_code,
-                first_file=index == 1)
+                first_file=index == 1,
+                guidance=(guidance or {}).get(output_filenames[index - 1]))
 
         response = _send(chat, message, usage, f"translate {sas_path.name}")
         if not response.text or not response.text.strip():

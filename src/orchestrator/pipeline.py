@@ -12,6 +12,7 @@ import pandas as pd
 SRC_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC_DIR))
 from translation.translation import translate_sas_files, MODEL, SAS_FILES_DIR
+from translation.diagnose import diagnose
 from validation.validation import compare_dataframe, ValidationResult
 from orchestrator.repair import decide_next_action
 from reporting.logger import log_results
@@ -43,7 +44,13 @@ MAX_ATTEMPTS = 2
 # just test the orchestrator against whatever's already in translated_files/
 # (e.g. the hand-fixed stage 0). Set back to False once translation.py's
 # fixes land and you want to test real, fresh translation again.
+
 SKIP_TRANSLATION_FOR_TESTING = True
+
+# On a retry, have a model diagnose the validation issues (translation/diagnose.py)
+# and pass its guidance to the translator alongside the raw issues. Set to False
+# to retry with the raw issues only, e.g. to compare the two.
+USE_DIAGNOSIS = True
 
 
 def auto_match_stage_outputs(module: object) -> list[tuple[str, str]]:
@@ -144,19 +151,44 @@ def translator_accepts_feedback() -> bool:
     return "feedback" in inspect.signature(translate_sas_files).parameters
 
 
-def call_translator(issue_report: dict[str, list[str]], usage: TokenUsageTracker) -> None:
+def diagnose_issues(issue_report: dict[str, list[str]], usage: TokenUsageTracker,
+                    attempt: int) -> dict[str, str] | None:
+    """
+    Ask a model for the likely causes of the previous attempt's issues, and save
+    its guidance as guidance.json in this attempt's folder. Runs before the
+    retranslation overwrites translated_files/, since it reads the previous code.
+    A failure here only costs the guidance; the retry still gets the raw issues.
+    """
+    if not USE_DIAGNOSIS:
+        return None
+    print(f"Diagnosing issues in {len(issue_report)} stage(s) before retranslating.")
+    try:
+        guidance = diagnose(issue_report, usage=usage)
+    except Exception as exc:
+        print(f"Diagnosis failed ({type(exc).__name__}: {exc}); retrying with the raw issues only.")
+        return None
+    attempt_dir = RUN_DIR / f"attempt_{attempt}"
+    attempt_dir.mkdir(parents=True, exist_ok=True)
+    (attempt_dir / "guidance.json").write_text(json.dumps(guidance, indent=2))
+    return guidance or None
+
+
+def call_translator(issue_report: dict[str, list[str]], usage: TokenUsageTracker,
+                    attempt: int) -> None:
     """
     Translate all stages. The first attempt has no issue report; on a retry,
     pass the previous attempt's issues so the translator can make targeted
-    fixes (issue #32). If the translator has no `feedback` parameter, fall back
-    to a blind retry.
+    fixes (issue #32), plus a model's diagnosis of them if USE_DIAGNOSIS is on.
+    If the translator has no `feedback` parameter, fall back to a blind retry.
     Token counts for every API call are recorded into `usage`.
     """
     if not issue_report:
         translate_sas_files(usage=usage)
     elif translator_accepts_feedback():
-        print(f"Retranslating with feedback on {len(issue_report)} stage(s).")
-        translate_sas_files(feedback=issue_report, usage=usage)
+        guidance = diagnose_issues(issue_report, usage, attempt)
+        print(f"Retranslating with feedback on {len(issue_report)} stage(s)"
+              + (f" and guidance for {len(guidance)}." if guidance else "."))
+        translate_sas_files(feedback=issue_report, guidance=guidance, usage=usage)
     else:
         print("translate_sas_files() doesn't accept feedback yet (#32), so this retry is blind.")
         translate_sas_files(usage=usage)
@@ -265,7 +297,7 @@ while attempt <= MAX_ATTEMPTS:
         print("SKIP_TRANSLATION_FOR_TESTING is on — using existing files in translated_files/, no API call made.")
     else:
         try:
-            call_translator(issue_report, usage)
+            call_translator(issue_report, usage, attempt)
             translation_seconds = round(time.perf_counter() - attempt_start, 2)
         except Exception:
             # tokens spent before the failure still count; save them before stopping
