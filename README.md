@@ -8,14 +8,14 @@
 
 | Name              | GitHub Handle | Contribution                                                             |
 |-------------------|---------------|--------------------------------------------------------------------------|
-| Jake Cordon       | @taylornguyen | Data exploration, visualization, overall project coordination            |
-| Asmita Dulla      | @asmitadulla  | Data exploration, visualization, overall project coordination            |
-| Karina Gonzalez   | @jramirez     | Data collection, exploratory data analysis (EDA), dataset documentation  |
-| Rona Liu-Zhong    | @aminahassan  | Data preprocessing, feature engineering, data validation                 |
-| Donovon Mott      | @MochiMunching| Model selection, hyperparameter tuning, model training and optimization  |
-| Erica Muragaki    | @emuragaki    | Model evaluation, performance analysis, results interpretation           |
-| Kimberly Rodriguez| @chrispark    | Model evaluation, performance analysis, results interpretation           |
-| Amanda Wachuku    | @amandawachuku| Model evaluation, performance analysis, results interpretation           |
+| Jake Cordon       | @taylornguyen | Building validation module                                               |
+| Asmita Dulla      | @asmitadulla  | Pipeline connecting translation and validation                           |
+| Karina Gonzalez   | @jramirez     | Generating comparison outputs between SAS input and Python output        |
+| Rona Liu-Zhong    | @aminahassan  | Pipeline connecting translation and validation                           |
+| Donovon Mott      | @MochiMunching| Reviewing validation and optimization                                    |
+| Erica Muragaki    | @emuragaki    | Building translation module                                              |
+| Kimberly Rodriguez| @chrispark    | Generating comparison outputs between SAS input and Python output        |
+| Amanda Wachuku    | @amandawachuku| Building translation module                                              |
 
 ---
 
