@@ -19,6 +19,7 @@ translator; it defaults to the translator's model.
 from __future__ import annotations
 
 import os
+import re
 import time
 from pathlib import Path
 
@@ -46,16 +47,39 @@ translation. You are given one SAS program, its Python translation, and the
 problems found when the Python output was compared with the real SAS output
 (mismatched values, missing columns, row-count differences, or crashes).
 
+How the Python files are run and checked (do not suggest changing this):
+- Each file is a module that runs top to bottom when loaded. A later stage
+  first loads the stage before it and reuses its module-level names; the shared
+  macro functions (Star_Macros.py) are loaded the same way.
+- Outputs are found by VARIABLE NAME, not by files: after a stage runs, every
+  module-level pandas DataFrame whose name matches a SAS dataset name
+  (case-insensitively, without the library prefix) is compared with that SAS
+  output. "No Python output matched X.csv" means no module-level DataFrame
+  variable named X exists. Writing CSV files never helps; the fix is to assign
+  the DataFrame to a module-level variable with that name.
+- globals()[...] inside a macro function sets a name in Star_Macros.py's
+  module, not in the calling stage. Macro functions must return their result
+  and the calling stage must assign it, e.g. Outcome_mortality = grp_score(...).
+
 Find the most likely root cause of each problem and say how to fix it.
 - Point at specific Python lines, variables or function calls, and at the SAS
   statement whose behavior differs (e.g. PROC MEANS uses the n-1 variance,
   SAS sorts missing values first, MERGE semantics, rounding, formats).
+- A problem seen in this file is often caused by a shared macro function.
+  Put each fix under the file where the code must change.
 - Give concrete fixes, not general advice. Do not rewrite the whole file.
 - Group problems that share one cause.
 - If you are unsure about a cause, say so rather than guessing confidently.
-- Be concise: a short bullet list, at most about 10 bullets.
-Return Markdown bullets only.
+- Be concise: at most about 10 bullets in total.
+
+Return Markdown only, in this format (omit a section that has no fixes):
+## Fixes in this file
+- ...
+## Fixes in Star_Macros.py
+- ...
 """.strip()
+
+MACROS_HEADING = re.compile(r"^#{1,6}\s*Fixes in (.+?)\s*:?\s*$", re.MULTILINE)
 
 
 def diagnosis_model() -> str:
@@ -69,6 +93,30 @@ def _make_client():
     return genai.Client()
 
 
+def split_by_file(text: str, output_filename: str, macros_filename: str | None) -> dict[str, str]:
+    """
+    Split a diagnosis into {file: fixes} using its "## Fixes in <file>" headings.
+    A section for the macros file goes to macros_filename; everything else
+    (including text with no headings) goes to output_filename.
+    """
+    sections: dict[str, list[str]] = {}
+    matches = list(MACROS_HEADING.finditer(text))
+    if matches and text[:matches[0].start()].strip():
+        sections.setdefault(output_filename, []).append(text[:matches[0].start()].strip())
+    if not matches:
+        return {output_filename: text.strip()} if text.strip() else {}
+    for i, match in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        body = text[match.end():end].strip()
+        if not body:
+            continue
+        target = output_filename
+        if macros_filename and "macro" in match.group(1).casefold():
+            target = macros_filename
+        sections.setdefault(target, []).append(body)
+    return {name: "\n".join(parts) for name, parts in sections.items()}
+
+
 def diagnosis_prompt(
     output_filename: str,
     sas_source: str,
@@ -76,6 +124,7 @@ def diagnosis_prompt(
     issues: list[str],
     coverage_issues: list[str],
     shared_code: str | None = None,
+    shared_sas: str | None = None,
 ) -> str:
     """The request for one file: its issues, its SAS source and its Python translation."""
     parts = [f"Diagnose the validation problems in {output_filename}.",
@@ -87,9 +136,11 @@ def diagnosis_prompt(
                      + _format_issues(coverage_issues, MAX_ISSUE_LINES))
     parts.append(f"SAS source:\n```sas\n{sas_source}\n```")
     parts.append(f"Python translation:\n```python\n{python_code}\n```")
+    if shared_sas:
+        parts.append(f"SAS source of the shared macros (Star_Macros.sas):\n```sas\n{shared_sas}\n```")
     if shared_code:
-        parts.append("Shared macro functions this file calls (problems may come from here):\n"
-                     f"```python\n{shared_code}\n```")
+        parts.append("Python translation of the shared macros (Star_Macros.py), which this file "
+                     f"calls (problems may come from here):\n```python\n{shared_code}\n```")
     return "\n\n".join(parts)
 
 
@@ -106,9 +157,11 @@ def diagnose(
     translated_dir, since it reads the previous attempt's code from there.
 
     Coverage gaps ("__coverage__") belong to no single file, so they are given
-    to every file's diagnosis as context but get no entry of their own. A file
-    whose diagnosis call fails or returns nothing is left out, so the translator
-    falls back to the raw issues for it.
+    to every file's diagnosis as context but get no entry of their own. Fixes
+    the model places in the shared macros are routed to Star_Macros.py's entry,
+    even though the problem showed up in a stage file. A file whose diagnosis
+    call fails or returns nothing is left out, so the translator falls back to
+    the raw issues for it.
 
     usage: optional reporting.token_usage.TokenUsageTracker for the API calls.
     """
@@ -125,6 +178,8 @@ def diagnose(
     # the first file is the shared macros (sas_file_sort_key puts them first)
     has_macros = bool(sas_files) and sas_files[0].name.casefold() == "star_macros.sas"
     shared_code = python_code(1) if has_macros else None
+    shared_sas = read_sas_source(sas_files[0]) if has_macros else None
+    macros_filename = output_filenames[0] if has_macros else None
 
     targets = [(i, name) for i, name in enumerate(output_filenames, start=1) if issue_report.get(name)]
     if not targets:
@@ -143,6 +198,7 @@ def diagnose(
         prompt = diagnosis_prompt(
             name, read_sas_source(sas_files[index - 1]), code, issue_report[name], coverage_issues,
             shared_code=shared_code if index != 1 else None,
+            shared_sas=shared_sas if index != 1 else None,
         )
         label = f"diagnose {name}"
         start = time.perf_counter()
@@ -156,6 +212,8 @@ def diagnose(
         if usage is not None:
             usage.record(label, response, seconds=seconds)
         text = (getattr(response, "text", None) or "").strip()
-        if text:
-            guidance[name] = text
+        for target, fixes in split_by_file(text, name, macros_filename).items():
+            if target != name:
+                fixes = f"(from diagnosing problems seen in {name})\n{fixes}"
+            guidance[target] = f"{guidance[target]}\n\n{fixes}" if target in guidance else fixes
     return guidance

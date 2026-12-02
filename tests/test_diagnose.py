@@ -87,6 +87,29 @@ class DiagnoseTests(unittest.TestCase):
         self.assertEqual(guidance, {})
         self.assertEqual(prompts, [])
 
+    def test_macro_fixes_are_routed_to_the_macros_file(self):
+        reply = ("## Fixes in this file\n- assign Outcome_mortality = grp_score(...)\n"
+                 "## Fixes in Star_Macros.py\n- return merged instead of globals()[out_avg]\n")
+        guidance, (prompt,) = self.run_diagnose({OUTPUTS[2]: ["[FAIL] crash"]},
+                                                replies={OUTPUTS[2]: reply})
+        self.assertEqual(guidance[OUTPUTS[2]], "- assign Outcome_mortality = grp_score(...)")
+        self.assertIn("return merged instead of globals()", guidance[OUTPUTS[0]])
+        self.assertIn(f"from diagnosing problems seen in {OUTPUTS[2]}", guidance[OUTPUTS[0]])
+        self.assertIn(f"sas for {FILES[0]}", prompt)  # shared macros' SAS source included
+
+    def test_macro_fixes_from_several_files_are_combined(self):
+        reply = "## Fixes in Star_Macros.py\n- fix {}\n"
+        report = {OUTPUTS[1]: ["[FAIL] a"], OUTPUTS[2]: ["[FAIL] b"]}
+        (self.out_dir / OUTPUTS[1]).write_text("y = 1\n")
+        guidance, _ = self.run_diagnose(report, replies={n: reply.format(n) for n in OUTPUTS})
+        self.assertEqual(set(guidance), {OUTPUTS[0]})
+        self.assertIn(f"fix {OUTPUTS[1]}", guidance[OUTPUTS[0]])
+        self.assertIn(f"fix {OUTPUTS[2]}", guidance[OUTPUTS[0]])
+
+    def test_instruction_explains_how_outputs_are_found(self):
+        self.assertIn("Writing CSV files never helps", diagnose_module.DIAGNOSIS_INSTRUCTION)
+        self.assertIn("globals()", diagnose_module.DIAGNOSIS_INSTRUCTION)
+
     def test_no_issues_makes_no_calls(self):
         guidance, prompts = self.run_diagnose({"__coverage__": ["No Python output matched X.csv"]})
         self.assertEqual((guidance, prompts), ({}, []))
