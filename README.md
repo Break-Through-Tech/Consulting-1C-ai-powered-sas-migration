@@ -10,23 +10,21 @@
 |-------------------|---------------|--------------------------------------------------------------------------|
 | Jake Cordon       | @taylornguyen | Building validation module                                               |
 | Asmita Dulla      | @asmitadulla  | Pipeline connecting translation and validation                           |
-| Karina Gonzalez   | @Karinag08    | Generating comparison outputs between SAS input and Python output        |
+| Karina Gonzalez   | @jramirez     | Generating comparison outputs between SAS input and Python output        |
 | Rona Liu-Zhong    | @aminahassan  | Pipeline connecting translation and validation                           |
 | Donovon Mott      | @MochiMunching| Reviewing validation and optimization                                    |
 | Erica Muragaki    | @emuragaki    | Building translation module                                              |
-| Kimberly Rodriguez| @Kimberlyyv   | Generating comparison outputs between SAS input and Python output        |
+| Kimberly Rodriguez| @chrispark    | Generating comparison outputs between SAS input and Python output        |
 | Amanda Wachuku    | @amandawachuku| Building translation module                                              |
 
 ---
 
 ## 🎯 **Project Highlights**
 
-**Example:**
-
-- Developed a machine learning model using `[model type/technique]` to address `[challenge project task]`.
-- Achieved `[key metric or result]`, demonstrating `[value or impact]` for `[host company]`.
-- Generated actionable insights to inform business decisions at `[host company or stakeholders]`.
-- Implemented `[specific methodology]` to address industry constraints or expectations.
+- Developed a machine learning model using Python and the Gemini API to create an agent that translates SAS code for healthcare data into Python.
+- Achieved 100% accuracy on the given data, demonstrating that an agentic pipeline is a worthwhile avenue to consider when migrating legacy codebases.
+- Generated actionable insights to inform business decisions at ABT Global and for hospitals and medicare.
+- Implemented translation and validation logic to translate code effectively and correctly.
 
 ---
 
@@ -139,7 +137,7 @@ these files exist:
 python -m unittest discover -s tests -t .
 ```
 
-Expected result: `Ran 32 tests ... OK`. The tests use fake data and a fake
+Expected result: `Ran 26 tests ... OK`. The tests use fake data and a fake
 Gemini client, so they make no API calls.
 
 ### Step 7: Run the pipeline
@@ -159,9 +157,7 @@ With `SKIP_TRANSLATION_FOR_TESTING = True`, it runs the Python files already in
 **Mode B: translate fresh from SAS, then validate.** Set
 `SKIP_TRANSLATION_FOR_TESTING = False` and add your API key (Step 4). The
 pipeline sends each SAS file to Gemini, writes new Python files, validates
-them, and retries with feedback on what failed, up to `MAX_ATTEMPTS` times. On a retry, each file's
-request includes the validation problems found in its outputs and its previous
-translation, so the model fixes the code instead of starting over.
+them, and retries with feedback on what failed, up to `MAX_ATTEMPTS` times.
 
 > ⚠️ **Mode B overwrites `src/translation/translated_files/`.** The files in
 > the repo were hand-fixed and verified to match SAS exactly, and a fresh
@@ -356,45 +352,37 @@ conversion.
 
 **Describe:**
 
-- How this project is connected to the Break Through Tech AI Program
-- Your AI Studio host company and the project objective and scope
-- The real-world significance of the problem and the potential impact of your work
+- This project Break Through Tech AI Program because we utilize skills learned in Machine Learning Foundations and AI Studio and to create an agentic AI pipeline, such as implementing validation logic using an LLM.
+- Our AI Studio host company is ABT Global.
+- The project objective is to produce an agentic pipeline to take in legacy SAS code for hospital star ratings and output runnable Python that produces the same outputs on healthcare data.
+- Many hospitals and healthcare systems rely on code written decades ago, in languages that are increasingly more time-consuming and costly to maintain. However, it is also resource intensive to migrate this code into a newer language. Building an agentic pipeline to do so could reduce the time and resources needed to migrate legacy codebases. Healthcare systems would be able to migrate their code more easily, allowing them to use more modern and efficient systems at a lower cost.
 
 ---
 
 ## 📊 **Data Exploration**
 
-**You might consider describing the following (as applicable):**
-
-* The dataset(s) used: origin, format, size, type of data
-* Data exploration and preprocessing approaches
-* Insights from your Exploratory Data Analysis (EDA)
-* Challenges and assumptions when working with the dataset(s)
-
-**Potential visualizations to include:**
-
-* Plots, charts, heatmaps, feature visualizations, sample dataset images
+* Dataset: Overall Hospital Quality Star Rating Statistical Analysis System SAS package
+* It is composed of three main SAS programs and one macro file to provide a specified quarter’s group scores, summary scores, and star ratings using a simple average of measure scores into group scores, a weighted average of group scores into a summary score, and k-means clustering.
+* These SAS files are dependent on each other, something important to ensure in our model is that the outputted Python is runnable without needing to redefine variables or redo calculations.
 
 ---
 
 ## 🧠 **Model Development**
 
-**You might consider describing the following (as applicable):**
-
-* Model(s) used (e.g., CNN with transfer learning, regression models)
-* Feature selection and Hyperparameter tuning strategies
-* Training setup (e.g., % of data for training/validation, evaluation metric, baseline performance)
+* We use agentic AI as an LLM so that it could read the text and output text.
+* Our pipeline consists of a translation and validation module.
+* In our translation module, we use a system prompt that specifies input and output format, considerations, and specifications to directly output Python files.
+* Our validation module takes in the Python as well as the original SAS and compares their outputs to ensure they are the same. If they are, then the program passes. If not, it reruns the translation module to fix the code until it works.
 
 
 ---
 
 ## 📈 **Results & Key Findings**
 
-**You might consider describing the following (as applicable):**
-
-* Performance metrics (e.g., Accuracy, F1 score, RMSE)
-* How your model performed
-* Insights from evaluating model fairness
+* All 10 / 10 SAS output tables reproduced in Python
+* 1,100,660 individual values match within tolerance
+* 100% of 2,891 star ratings identical to SAS
+* 100% of 21 pipeline checks and 10 unit tests pass
 
 **Potential visualizations to include:**
 
