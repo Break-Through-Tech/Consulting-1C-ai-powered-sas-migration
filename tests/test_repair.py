@@ -68,6 +68,23 @@ class DecisionTests(unittest.TestCase):
     def test_continues_when_everything_passes(self):
         self.assertEqual(self.decide(checks(passed=["s0::a"])).action, "continue")
 
+    def test_a_worse_attempt_is_retried_from_the_best_until_max_stalled(self):
+        # 19:16 run: attempt 2 matched 8 tables, attempt 3 broke stage 1 (worse than the best)
+        best = attempt_progress(CRASH_IN_STAGE_2)
+        first_bad = decide_next_action(CRASH_IN_STAGE_1, "full pipeline", 3, 5,
+                                       previous_progress=best, stalled_attempts=0, max_stalled=2)
+        self.assertEqual(first_bad.action, "retry")
+        second_bad = decide_next_action(CRASH_IN_STAGE_1, "full pipeline", 4, 5,
+                                        previous_progress=best, stalled_attempts=1, max_stalled=2)
+        self.assertEqual(second_bad.action, "halt")
+        self.assertIn("2 attempt(s) in a row", second_bad.reason)
+
+    def test_more_passing_beats_more_compared(self):
+        more_compared_fewer_passing = {"failed": 5, "passed": 1, "compared": 10}
+        fewer_compared_more_passing = {"failed": 3, "passed": 8, "compared": 8}
+        self.assertTrue(improved(fewer_compared_more_passing, more_compared_fewer_passing))
+        self.assertFalse(improved(more_compared_fewer_passing, fewer_compared_more_passing))
+
     def test_old_failure_count_rule_still_works_without_progress(self):
         decision = decide_next_action(CRASH_IN_STAGE_1, "full pipeline", 2, 4, previous_failure_count=11)
         self.assertEqual(decision.action, "halt")

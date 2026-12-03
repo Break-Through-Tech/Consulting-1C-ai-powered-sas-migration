@@ -14,7 +14,7 @@ sys.path.insert(0, str(SRC_DIR))
 from translation.translation import translate_sas_files, MODEL, SAS_FILES_DIR
 from translation.diagnose import diagnose
 from validation.validation import compare_dataframe, ValidationResult
-from orchestrator.repair import decide_next_action, attempt_progress
+from orchestrator.repair import decide_next_action, attempt_progress, improved
 from reporting.logger import log_results
 from reporting.verification_output import write_verification_output
 from reporting.token_usage import TokenUsageTracker, save_token_usage, append_token_history
@@ -281,9 +281,12 @@ def restore_attempt(attempt_dir: Path) -> None:
 attempt = 1
 issue_report = {}             # empty on the first attempt; filled from each attempt's failures
 all_results = {}              # the last attempt's ValidationResults, by stage; used to diagnose a retry
-previous_failure_count = None  # failure count from the last attempt, to detect a retry that didn't help
-previous_progress = None       # failed/passed/compared counts from the last attempt (repair.attempt_progress)
-best = None                    # (attempt, failure_count, saved attempt folder) with the fewest failures
+# Each retry starts from the BEST attempt so far, not the last one: a retry that
+# breaks files that were passing (e.g. through the shared macros) is thrown away
+# and retried, instead of becoming the starting point for the next attempt.
+MAX_STALLED = 2               # stop after this many attempts in a row that don't beat the best
+best = None                   # dict for the best attempt so far, by repair.progress_key
+stalled = 0                   # attempts in a row (before this one) that didn't beat the best
 TRANSLATION_MODE = ("skipped (existing translated files)" if SKIP_TRANSLATION_FOR_TESTING
                     else "fresh SAS-to-Python translation")
 run_usage = TokenUsageTracker(model=MODEL)  # every API call across all attempts of this run
@@ -385,8 +388,8 @@ while attempt <= MAX_ATTEMPTS:
     decision = decide_next_action(
         flat_results, "full pipeline", attempt, MAX_ATTEMPTS,
         translation_skipped=SKIP_TRANSLATION_FOR_TESTING,
-        previous_failure_count=previous_failure_count,
-        previous_progress=previous_progress,
+        previous_progress=None if best is None else best["progress"],
+        stalled_attempts=stalled, max_stalled=MAX_STALLED,
     )
 
     failure_count = sum(not r.passed for r in flat_results.values())
@@ -420,18 +423,27 @@ while attempt <= MAX_ATTEMPTS:
                       run=RUN_DIR.name, attempt=attempt, translation=TRANSLATION_MODE,
                       last_translation_path=LAST_TRANSLATION_TOKENS)
     print(f"Verification output written to {report_path.relative_to(REPO_ROOT)}")
-    if best is None or failure_count < best[1]:
-        best = (attempt, failure_count, attempt_dir)
+    progress = attempt_progress(flat_results)
+    if best is None or improved(progress, best["progress"]):
+        best = {"attempt": attempt, "failure_count": failure_count, "dir": attempt_dir,
+                "progress": progress, "issue_report": issue_report, "all_results": all_results}
+        stalled = 0
+    else:
+        stalled += 1
 
     if decision.action != "retry":
         break
 
+    if best["attempt"] != attempt and not SKIP_TRANSLATION_FOR_TESTING:
+        # this attempt was worse: go back to the best one's files, issues and
+        # results, so the next diagnosis and translation build on those
+        restore_attempt(best["dir"])
+        issue_report, all_results = best["issue_report"], best["all_results"]
+        print(f"Attempt {attempt} didn't beat attempt {best['attempt']}; retrying from attempt {best['attempt']}.")
     print(f"Retrying with feedback on {len(issue_report)} stage(s): {list(issue_report)}")
-    previous_failure_count = failure_count
-    previous_progress = attempt_progress(flat_results)
     attempt += 1
 
-best_attempt, best_failure_count, best_dir = best
+best_attempt, best_failure_count, best_dir = best["attempt"], best["failure_count"], best["dir"]
 if last_attempt > 1:
     print(run_usage.format_summary(f"TOKEN USAGE: whole run ({last_attempt} attempts)"))
 print(f"\nBest attempt: {best_attempt} of {last_attempt}, with {best_failure_count} failed check(s). "

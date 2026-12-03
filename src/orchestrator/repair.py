@@ -28,17 +28,19 @@ def attempt_progress(result: dict) -> dict[str, int]:
     }
 
 
+def progress_key(progress: dict[str, int]) -> tuple[int, int, int]:
+    """
+    Sort key for how good an attempt is: more passed checks first, then more
+    outputs compared, then fewer failed checks. Counting failures alone hides
+    progress: when a fix gets a crashed stage running, its outputs get compared
+    for the first time and can add failures, even though the pipeline got further.
+    """
+    return (progress["passed"], progress["compared"], -progress["failed"])
+
+
 def improved(progress: dict[str, int], previous: dict[str, int]) -> bool:
-    """
-    True if an attempt made any progress over the previous one: fewer failed
-    checks, more passed checks, or more outputs compared. Counting failures
-    alone hides progress: when a fix gets a crashed stage running, its outputs
-    get compared for the first time and can add failures, even though the
-    pipeline got further.
-    """
-    return (progress["failed"] < previous["failed"]
-            or progress["passed"] > previous["passed"]
-            or progress["compared"] > previous["compared"])
+    """True if an attempt is better than `previous` by progress_key."""
+    return progress_key(progress) > progress_key(previous)
 
 
 def decide_next_action(
@@ -49,6 +51,8 @@ def decide_next_action(
     translation_skipped: bool = False,
     previous_failure_count: int | None = None,
     previous_progress: dict[str, int] | None = None,
+    stalled_attempts: int = 0,
+    max_stalled: int = 1,
 ) -> RepairDecision:
     """
     Decide whether to continue, retry, or halt after an attempt.
@@ -56,8 +60,12 @@ def decide_next_action(
     Retry only when another translation could plausibly do better:
     - continue if every check passed
     - halt if translation was skipped, since a retry would rerun identical files
-    - halt if this attempt made no progress over the last one (see improved();
-      with only previous_failure_count, progress means fewer failed checks)
+    - halt if this attempt made no progress over previous_progress (see
+      improved(); with only previous_failure_count, progress means fewer failed
+      checks) and that makes max_stalled attempts in a row without progress.
+      stalled_attempts is how many attempts in a row before this one made no
+      progress. The pipeline passes the BEST attempt's progress and retries
+      from that attempt, so a bad attempt can be retried instead of ending the run.
     - halt once max_attempts is reached
     - otherwise retry (the orchestrator passes the issue report as feedback)
 
@@ -82,14 +90,16 @@ def decide_next_action(
             f"{stage_name}: {len(failed)} check(s) failed ({list(failed)}). "
             f"Not retrying: translation is skipped, so a retry would rerun the same files.",
         )
-    elif previous_progress is not None and not improved(attempt_progress(result), previous_progress):
+    elif (previous_progress is not None and not improved(attempt_progress(result), previous_progress)
+          and stalled_attempts + 1 >= max_stalled):
         progress = attempt_progress(result)
         decision = RepairDecision(
             "halt",
-            f"{stage_name}: no progress over the previous attempt ({progress['failed']} failed, "
+            f"{stage_name}: no progress over the best attempt ({progress['failed']} failed, "
             f"{progress['passed']} passed, {progress['compared']} outputs compared vs "
-            f"{previous_progress['failed']}/{previous_progress['passed']}/{previous_progress['compared']}) "
-            f"({list(failed)}). Stopping since retranslating isn't helping.",
+            f"{previous_progress['failed']}/{previous_progress['passed']}/{previous_progress['compared']}), "
+            f"{stalled_attempts + 1} attempt(s) in a row ({list(failed)}). "
+            f"Stopping since retranslating isn't helping.",
         )
     elif previous_progress is None and previous_failure_count is not None and len(failed) >= previous_failure_count:
         decision = RepairDecision(
