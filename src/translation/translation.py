@@ -61,6 +61,39 @@ Project-specific input-loading requirements for Stage 0:
 - Do not catch input-loading errors and substitute empty or invented data.
   Missing or unreadable input must raise an error and stop execution.
 
+SAS-to-pandas rules (each of these broke earlier translations when checked
+against the real SAS output):
+- SAS names are case-insensitive; pandas column names are not. The provider ID
+  column is always exactly PROVIDER_ID in every module, including inside macro
+  functions, even where the SAS code writes provider_id or Provider_ID. Never
+  rename it to another case.
+- Never use globals() in any module. A macro function must RETURN its result
+  DataFrame, and the calling stage must assign it to a module-level variable
+  named after the SAS dataset, e.g.
+  Outcome_mortality = grp_score(..., "Outcome_mortality"). Where SAS builds a
+  dataset name from a macro variable (data &MEASURE_MEAN), resolve it and assign
+  to that literal name (measure_average_stddev_2025Jul = ...).
+- Keep SAS output column names exactly, including case: PROC MEANS outputs
+  named MEAN= and STD= become the column names given there (e.g. Mean, StdDev),
+  not mean/std/avg_Mean.
+- DROP= removes only the listed variables. A computed variable that SAS keeps
+  (e.g. Total_m_cnt in keep_hos, which drops only c1-c&nmeasure and k) must
+  stay in the output.
+- PROC MEANS ... OUTPUT OUT= without statistic keywords produces one row per
+  statistic in this order: N, MIN, MAX, MEAN, STD, with leading columns
+  _TYPE_ (0), _FREQ_ (number of input rows) and _STAT_ (the statistic name),
+  then one column per analysis variable. N counts non-missing values; STD uses
+  the n-1 denominator. Do not use DataFrame.describe(), which has different
+  rows and no _TYPE_/_FREQ_/_STAT_.
+- PROC FASTCLUS with CONVERGE=0 must be ported exactly; do not use
+  sklearn.cluster.KMeans (its early stopping changes star ratings). For one
+  variable: start from the seed centers, repeat Lloyd iterations (assign each
+  value to the nearest center, recompute each center as the mean of its
+  members, keeping a center unchanged if it has no members) until the centers
+  stop changing exactly, up to MAXITER. With STRICT=d, values farther than d
+  from their nearest center keep that cluster label but are excluded when
+  recomputing centers. Order clusters by center to assign stars 1-5.
+
 For each Python-file request, return only Python code, without Markdown fences
 or explanatory prose. Each output module keeps the corresponding SAS filename
 stem. For the final documentation request, return Markdown only.

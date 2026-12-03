@@ -14,7 +14,7 @@ sys.path.insert(0, str(SRC_DIR))
 from translation.translation import translate_sas_files, MODEL, SAS_FILES_DIR
 from translation.diagnose import diagnose
 from validation.validation import compare_dataframe, ValidationResult
-from orchestrator.repair import decide_next_action
+from orchestrator.repair import decide_next_action, attempt_progress
 from reporting.logger import log_results
 from reporting.verification_output import write_verification_output
 from reporting.token_usage import TokenUsageTracker, save_token_usage, append_token_history
@@ -282,6 +282,7 @@ attempt = 1
 issue_report = {}             # empty on the first attempt; filled from each attempt's failures
 all_results = {}              # the last attempt's ValidationResults, by stage; used to diagnose a retry
 previous_failure_count = None  # failure count from the last attempt, to detect a retry that didn't help
+previous_progress = None       # failed/passed/compared counts from the last attempt (repair.attempt_progress)
 best = None                    # (attempt, failure_count, saved attempt folder) with the fewest failures
 TRANSLATION_MODE = ("skipped (existing translated files)" if SKIP_TRANSLATION_FOR_TESTING
                     else "fresh SAS-to-Python translation")
@@ -385,6 +386,7 @@ while attempt <= MAX_ATTEMPTS:
         flat_results, "full pipeline", attempt, MAX_ATTEMPTS,
         translation_skipped=SKIP_TRANSLATION_FOR_TESTING,
         previous_failure_count=previous_failure_count,
+        previous_progress=previous_progress,
     )
 
     failure_count = sum(not r.passed for r in flat_results.values())
@@ -426,6 +428,7 @@ while attempt <= MAX_ATTEMPTS:
 
     print(f"Retrying with feedback on {len(issue_report)} stage(s): {list(issue_report)}")
     previous_failure_count = failure_count
+    previous_progress = attempt_progress(flat_results)
     attempt += 1
 
 best_attempt, best_failure_count, best_dir = best
