@@ -72,6 +72,11 @@ General SAS-to-pandas rules (apply to any SAS program):
   globals().get(...). A macro function must RETURN its result DataFrame, and the
   calling stage must assign it to a module-level variable; globals() inside a
   macro module never reaches the calling stage.
+- SAS macros take dataset NAMES (%keep_hos(&indsn, ...)); Python functions take
+  the DataFrame itself. Pass DataFrames, never a string name to be looked up:
+  keep_hos(initial_data, ...), not keep_hos("initial_data", ...). A function
+  that needs the output name for anything else may take it as a string, but it
+  still returns the DataFrame.
 - SAS names are case-insensitive; pandas column names are not. Pick one exact
   spelling for each column (the spelling in the input data) and use it in every
   module, including inside macro functions, even where the SAS code writes the

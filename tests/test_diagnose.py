@@ -167,6 +167,20 @@ class DiagnoseTests(unittest.TestCase):
                                      client=SimpleNamespace(models=models), results=results)
             self.assertEqual(len(models.prompts), expected_calls, results)
 
+    def test_crashed_file_is_not_asked_about_its_missing_outputs(self):
+        self.write_creating_sas()
+        report = {OUTPUTS[2]: ["crashed while running: Stage crashed: KeyError: 'x'"],
+                  "__coverage__": ["[FAIL] __coverage__ :: PTEXP.csv"]}
+        _, (prompt,) = self.run_diagnose(report)
+        self.assertIn("KeyError", prompt)
+        self.assertNotIn("PTEXP", prompt)
+
+    def test_diagnosis_follows_the_translator_rules(self):
+        instruction = diagnose_module.DIAGNOSIS_INSTRUCTION
+        self.assertIn(translation.GENERAL_SAS_RULES, instruction)
+        self.assertIn("never suggest\nglobals()", instruction)
+        self.assertIn("never a string name", translation.GENERAL_SAS_RULES)
+
     def test_real_sas_outputs_are_assigned_to_their_stages(self):
         files = sorted(translation.SAS_FILES_DIR.glob("*.sas"), key=translation.sas_file_sort_key)
         names = [f"{p.stem}.py" for p in files]

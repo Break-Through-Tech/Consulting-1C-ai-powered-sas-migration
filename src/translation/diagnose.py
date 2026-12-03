@@ -28,6 +28,7 @@ from google import genai
 from google.genai import types
 
 from .translation import (
+    GENERAL_SAS_RULES,
     MODEL,
     OUTPUT_DIR,
     SAS_FILES_DIR,
@@ -44,7 +45,7 @@ MAX_ISSUE_LINES = 60
 MAX_DETAIL_COLUMNS = 8
 MAX_DETAIL_SAMPLES = 5
 
-DIAGNOSIS_INSTRUCTION = """
+_DIAGNOSIS_INSTRUCTION = """
 You are an expert in both SAS and Python/pandas, debugging a SAS-to-Python
 translation. You are given one SAS program, its Python translation, and the
 problems found when the Python output was compared with the real SAS output
@@ -81,6 +82,17 @@ Return Markdown only, in this format (omit a section that has no fixes):
 ## Fixes in Star_Macros.py
 - ...
 """.strip()
+
+# The translator is told to follow GENERAL_SAS_RULES. A diagnosis that
+# contradicts them (e.g. suggesting globals()[name] in a macro) gets followed
+# anyway and breaks the code, so the diagnosis sees the same rules.
+DIAGNOSIS_INSTRUCTION = f"""{_DIAGNOSIS_INSTRUCTION}
+
+Every fix you suggest must follow these rules, which the translator also
+follows. Never suggest a fix that breaks one (for example, never suggest
+globals() or passing a dataset name as a string):
+
+{GENERAL_SAS_RULES}"""
 
 MACROS_HEADING = re.compile(r"^#{1,6}\s*Fixes in (.+?)\s*:?\s*$", re.MULTILINE)
 
@@ -224,6 +236,11 @@ def assign_coverage_gaps(coverage_issues: list[str], sas_files: list[Path],
     return assigned
 
 
+def _crashed(issues: list[str]) -> bool:
+    """True if this file's issues include a crash (see pipeline.build_issue_report)."""
+    return any(line.startswith("crashed while running") for line in issues)
+
+
 def _stage_ran(stage_results: dict | None) -> bool:
     """True if a stage ran to the end (it wasn't blocked and didn't crash)."""
     return stage_results is not None and not ({"__blocked__", "__execution__"} & set(stage_results))
@@ -277,7 +294,8 @@ def diagnose(
     Coverage gaps ("__coverage__", SAS outputs no stage produced) go only to the
     file whose SAS program creates that dataset (see assign_coverage_gaps). A
     file with only coverage gaps is diagnosed only if it ran to the end, since a
-    stage that crashed or was blocked by a crash is fixed by fixing the crash. Fixes
+    stage that crashed or was blocked by a crash is fixed by fixing the crash;
+    for the same reason a crashed file's diagnosis leaves out its coverage gaps. Fixes
     the model places in the shared macros are routed to Star_Macros.py's entry,
     even though the problem showed up in a stage file. A file whose diagnosis
     call fails or returns nothing is left out, so the translator falls back to
@@ -323,7 +341,8 @@ def diagnose(
             continue
         prompt = diagnosis_prompt(
             name, read_sas_source(sas_files[index - 1]), code, issue_report.get(name, []),
-            coverage_by_file.get(name, []),
+            # a crash explains its file's missing outputs; listing them only distracts from the crash
+            [] if _crashed(issue_report.get(name, [])) else coverage_by_file.get(name, []),
             shared_code=shared_code if index != 1 else None,
             shared_sas=shared_sas if index != 1 else None,
             details=mismatch_details((results or {}).get(name), issue_report.get(name, [])),
