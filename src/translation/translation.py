@@ -28,7 +28,7 @@ input_file = path1 / f"alldata_{year}{quarter.lower()}.csv"
 all_data = pd.read_csv(input_file, dtype={"PROVIDER_ID": "string"})
 '''
 
-SYSTEM_INSTRUCTION = """
+BASE_INSTRUCTION = """
 You are an expert SAS programmer and Python data engineer translating a set of
 related SAS programs into a sequence of independently runnable Python modules.
 The conversation contains earlier SAS files and their translations; use that
@@ -46,54 +46,6 @@ an __all__ declaration, or a `from __future__` import. If an input path or SAS
 behavior is unresolved in the source, represent it consistently and clearly
 rather than inventing a path or result.
 
-Project-specific input-loading requirements for Stage 0:
-- The translator inserts the input setup automatically before your Stage 0 code.
-  It provides path1, path2, path3, year, quarter, input_file, and all_data.
-  Do not repeat or replace this setup. Do not load the input dataset yourself.
-  Generated files live in translated_files next to sas_files; the supplied
-  setup loads alldata_2025jul.csv and preserves PROVIDER_ID as a string.
-- Keep the column name PROVIDER_ID consistent across all generated modules.
-- Use all_data directly for subsequent input-data operations. Assign output
-  DataFrames to explicit variables matching their SAS dataset names (without
-  the library prefix), so the orchestrator can recognize them. Use those
-  variables directly in later stages. Do not use globals()[...] for dataset
-  reads or writes, or globals().get(...) to find datasets.
-- Do not catch input-loading errors and substitute empty or invented data.
-  Missing or unreadable input must raise an error and stop execution.
-
-SAS-to-pandas rules (each of these broke earlier translations when checked
-against the real SAS output):
-- SAS names are case-insensitive; pandas column names are not. The provider ID
-  column is always exactly PROVIDER_ID in every module, including inside macro
-  functions, even where the SAS code writes provider_id or Provider_ID. Never
-  rename it to another case.
-- Never use globals() in any module. A macro function must RETURN its result
-  DataFrame, and the calling stage must assign it to a module-level variable
-  named after the SAS dataset, e.g.
-  Outcome_mortality = grp_score(..., "Outcome_mortality"). Where SAS builds a
-  dataset name from a macro variable (data &MEASURE_MEAN), resolve it and assign
-  to that literal name (measure_average_stddev_2025Jul = ...).
-- Keep SAS output column names exactly, including case: PROC MEANS outputs
-  named MEAN= and STD= become the column names given there (e.g. Mean, StdDev),
-  not mean/std/avg_Mean.
-- DROP= removes only the listed variables. A computed variable that SAS keeps
-  (e.g. Total_m_cnt in keep_hos, which drops only c1-c&nmeasure and k) must
-  stay in the output.
-- PROC MEANS ... OUTPUT OUT= without statistic keywords produces one row per
-  statistic in this order: N, MIN, MAX, MEAN, STD, with leading columns
-  _TYPE_ (0), _FREQ_ (number of input rows) and _STAT_ (the statistic name),
-  then one column per analysis variable. N counts non-missing values; STD uses
-  the n-1 denominator. Do not use DataFrame.describe(), which has different
-  rows and no _TYPE_/_FREQ_/_STAT_.
-- PROC FASTCLUS with CONVERGE=0 must be ported exactly; do not use
-  sklearn.cluster.KMeans (its early stopping changes star ratings). For one
-  variable: start from the seed centers, repeat Lloyd iterations (assign each
-  value to the nearest center, recompute each center as the mean of its
-  members, keeping a center unchanged if it has no members) until the centers
-  stop changing exactly, up to MAXITER. With STRICT=d, values farther than d
-  from their nearest center keep that cluster label but are excluded when
-  recomputing centers. Order clusters by center to assign stars 1-5.
-
 For each Python-file request, return only Python code, without Markdown fences
 or explanatory prose. Each output module keeps the corresponding SAS filename
 stem. For the final documentation request, return Markdown only.
@@ -105,6 +57,71 @@ any discrepancies between the SAS and Python functionality and explain how the
 Python file(s) should be run to produce the same results as the SAS program. Also
 note any dependencies and data files the scripts need.
 """.strip()
+
+# Rules for translating any SAS program with this pipeline. Each one broke an
+# earlier translation when checked against real SAS output, but none depends on
+# this project's data.
+GENERAL_SAS_RULES = """
+General SAS-to-pandas rules (apply to any SAS program):
+- Output datasets: assign every output DataFrame to an explicit module-level
+  variable named after its SAS dataset (without the library prefix), so the
+  orchestrator can find it, and use those variables directly in later stages.
+  Where SAS builds a dataset name from a macro variable (data &OUT_NAME),
+  resolve the macro variable and assign to that literal name.
+- Never use globals() in any module, including globals()[...] or
+  globals().get(...). A macro function must RETURN its result DataFrame, and the
+  calling stage must assign it to a module-level variable; globals() inside a
+  macro module never reaches the calling stage.
+- SAS names are case-insensitive; pandas column names are not. Pick one exact
+  spelling for each column (the spelling in the input data) and use it in every
+  module, including inside macro functions, even where the SAS code writes the
+  name in a different case.
+- Keep SAS output column names exactly, including case. A statistic named in an
+  OUTPUT statement (MEAN=Mean STD=StdDev) becomes that column name, not
+  mean/std or a prefixed variant.
+- DROP= and DROP statements remove only the listed variables. Computed
+  variables SAS does not drop must stay in the output.
+- PROC MEANS ... OUTPUT OUT= with no statistic keywords produces one row per
+  statistic in this order: N, MIN, MAX, MEAN, STD, with leading columns
+  _TYPE_ (0 without a CLASS statement), _FREQ_ (number of input rows) and
+  _STAT_ (the statistic name), then one column per analysis variable. N counts
+  non-missing values; STD uses the n-1 denominator. Do not use
+  DataFrame.describe(), which has different rows and no _TYPE_/_FREQ_/_STAT_.
+- PROC FASTCLUS with CONVERGE=0 must be ported exactly; do not use
+  sklearn.cluster.KMeans, whose early stopping changes cluster assignments. For
+  one variable: start from the seed centers, repeat Lloyd iterations (assign
+  each value to the nearest center, recompute each center as the mean of its
+  members, keeping a center unchanged if it has no members) until the centers
+  stop changing exactly, up to MAXITER. With STRICT=d, values farther than d
+  from their nearest center keep that cluster label but are excluded when
+  recomputing centers.
+""".strip()
+
+# Settings and examples for this project's SAS programs (the CMS Star Rating
+# package, July 2025 data). Replace this block to translate a different project.
+PROJECT_RULES = """
+Project-specific requirements (this SAS package and its input data):
+- The translator inserts the input setup automatically before your Stage 0 code.
+  It provides path1, path2, path3, year, quarter, input_file, and all_data.
+  Do not repeat or replace this setup. Do not load the input dataset yourself.
+  Generated files live in translated_files next to sas_files; the supplied
+  setup loads alldata_2025jul.csv and preserves PROVIDER_ID as a string.
+- Use all_data directly for subsequent input-data operations.
+- Do not catch input-loading errors and substitute empty or invented data.
+  Missing or unreadable input must raise an error and stop execution.
+- The provider ID column is always exactly PROVIDER_ID in every module,
+  including inside Star_Macros functions, even where the SAS code writes
+  provider_id or Provider_ID.
+- Examples from these programs: assign macro results as
+  Outcome_mortality = grp_score(..., "Outcome_mortality"); data &MEASURE_MEAN
+  becomes measure_average_stddev_2025Jul = ...; grp_score's PROC MEANS output
+  columns are Mean and StdDev; keep_hos drops only c1-c&nmeasure and k, so
+  Total_m_cnt stays in its output; the kmeans macro's two PROC FASTCLUS steps
+  need the exact port above, and clusters are ordered by center to assign
+  stars 1-5.
+""".strip()
+
+SYSTEM_INSTRUCTION = "\n\n".join([BASE_INSTRUCTION, GENERAL_SAS_RULES, PROJECT_RULES])
 
 
 def sas_file_sort_key(path: Path) -> tuple[int, int, str]:
