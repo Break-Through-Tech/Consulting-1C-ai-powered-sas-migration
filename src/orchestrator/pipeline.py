@@ -38,14 +38,17 @@ LAST_TRANSLATION_TOKENS = VERIFICATION_OUTPUT_DIR / "last_translation_tokens.jso
 # one folder per pipeline run, holding a snapshot of every attempt
 RUN_DIR = LOG_DIR / f"run_{datetime.now():%Y%m%d_%H%M%S}"
 
-MAX_ATTEMPTS = 2
+# Each attempt is a full retranslation (about 80k tokens for the first, about
+# 170k for each retry). The run also stops early after MAX_STALLED attempts in a
+# row that don't beat the best one.
+MAX_ATTEMPTS = 4
 
-# TEMPORARY: set to True to skip calling translate_sas_files() entirely and
-# just test the orchestrator against whatever's already in translated_files/
-# (e.g. the hand-fixed stage 0). Set back to False once translation.py's
-# fixes land and you want to test real, fresh translation again.
-
-SKIP_TRANSLATION_FOR_TESTING = True
+# False (default): translate the SAS files from scratch with Gemini, then
+# validate and retry. This is the real pipeline and uses the API.
+# True: skip translation and only validate whatever is already in
+# translated_files/ (no API calls, no retries), e.g. to test validation or
+# hand-edited files.
+SKIP_TRANSLATION_FOR_TESTING = False
 
 # On a retry, have a model diagnose the validation issues (translation/diagnose.py)
 # and pass its guidance to the translator alongside the raw issues. Set to False

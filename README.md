@@ -51,7 +51,7 @@ everything works.
 |---|---|
 | **Python 3.12 or 3.13** | Required. The pinned packages (e.g. `numpy==2.5.3`) don't install on Python 3.11 or older. Check your version with `python --version`. Download from [python.org](https://www.python.org/downloads/). |
 | **Git** | Used to clone the repo. On Windows, [Git for Windows](https://git-scm.com/download/win) includes Git Bash. |
-| **A Gemini API key** | Optional. Only needed to run a fresh translation (Mode B below). Get one from [Google AI Studio](https://aistudio.google.com/apikey). |
+| **A Gemini API key** | Needed for the default run, which translates fresh (Mode B below). Not needed to only validate existing files (Mode A). Get one from [Google AI Studio](https://aistudio.google.com/apikey). |
 | **About 1 GB of disk space** | For the virtual environment and packages. |
 
 ### Step 1: Clone the repository
@@ -151,17 +151,21 @@ python src/orchestrator/pipeline.py
 The pipeline runs in one of two modes, set by `SKIP_TRANSLATION_FOR_TESTING`
 near the top of `src/orchestrator/pipeline.py`.
 
-**Mode A: validate the existing translations (default, no API key needed).**
-With `SKIP_TRANSLATION_FOR_TESTING = True`, it runs the Python files already in
+**Mode A: validate the existing translations (no API key needed).**
+Set `SKIP_TRANSLATION_FOR_TESTING = True`. It runs the Python files already in
 `src/translation/translated_files/` and validates them. It takes about
 30–45 seconds, mostly spent comparing values against SAS.
 
-**Mode B: translate fresh from SAS, then validate.** Set
-`SKIP_TRANSLATION_FOR_TESTING = False` and add your API key (Step 4). The
+**Mode B: translate fresh from SAS, then validate (default).** With
+`SKIP_TRANSLATION_FOR_TESTING = False` and your API key added (Step 4), the
 pipeline sends each SAS file to Gemini, writes new Python files, validates
 them, and retries with feedback on what failed, up to `MAX_ATTEMPTS` times. On a retry, each file's
 request includes the validation problems found in its outputs and its previous
-translation, so the model fixes the code instead of starting over.
+translation, so the model fixes the code instead of starting over. If
+`USE_DIAGNOSIS` is on, a model first diagnoses the problems and its suggested
+fixes are added to each file's request (saved as `guidance.json` in the
+attempt's folder under `logs/`). Each retry starts from the best attempt so far,
+and the run stops early after `MAX_STALLED` attempts in a row that don't beat it.
 
 > ⚠️ **Mode B overwrites `src/translation/translated_files/`.** The files in
 > the repo were hand-fixed and verified to match SAS exactly, and a fresh
@@ -196,8 +200,11 @@ columns that differ, and the report lists them as well.
 
 | Setting | Where | Default | What it does |
 |---|---|---|---|
-| `SKIP_TRANSLATION_FOR_TESTING` | `src/orchestrator/pipeline.py` | `True` | `True` validates the existing translations; `False` translates fresh with Gemini first |
-| `MAX_ATTEMPTS` | `src/orchestrator/pipeline.py` | `2` | How many translate-and-validate attempts to make before stopping (Mode B) |
+| `SKIP_TRANSLATION_FOR_TESTING` | `src/orchestrator/pipeline.py` | `False` | `False` translates fresh with Gemini first; `True` validates the existing translations |
+| `MAX_ATTEMPTS` | `src/orchestrator/pipeline.py` | `4` | How many translate-and-validate attempts to make before stopping (Mode B) |
+| `MAX_STALLED` | `src/orchestrator/pipeline.py` | `2` | Stop after this many attempts in a row that don't beat the best attempt (Mode B) |
+| `USE_DIAGNOSIS` | `src/orchestrator/pipeline.py` | `True` | On a retry, have a model diagnose the validation problems and pass its guidance to the translator |
+| `DIAGNOSIS_MODEL` | `.env` | the translator's `MODEL` | Optional. Model used for the diagnosis step |
 | `MODEL` | `src/translation/translation.py` | `gemini-3.5-flash-lite` | The Gemini model used for translation |
 | `GEMINI_API_KEY` | `.env` | none | Needed for Mode B |
 | `GEMINI_INPUT_PRICE_PER_M`, `GEMINI_OUTPUT_PRICE_PER_M` | `.env` | none | Optional. Turns on the token cost estimate |
