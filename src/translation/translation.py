@@ -45,6 +45,72 @@ Keep SAS steps executable at module level when imported. Do not add a main guard
 an __all__ declaration, or a `from __future__` import. If an input path or SAS
 behavior is unresolved in the source, represent it consistently and clearly
 rather than inventing a path or result.
+Return syntactically valid Python. Do not use assignment expressions (:=) inside
+comprehension iterables; use a separate assignment statement before the
+comprehension instead.
+
+Translation correctness requirements:
+- Use packages declared in requirements.txt; do not add undeclared dependencies.
+  Prefer the existing NumPy and pandas dependencies when they can express the
+  SAS operation faithfully.
+- Do not assume that a similarly named Python library operation is equivalent
+  to a SAS procedure. In particular, SAS PROC FASTCLUS is not automatically
+  interchangeable with sklearn.cluster.KMeans. Preserve the seed data and
+  relevant PROC options, including MAXC, MAXITER, CONVERGE, and STRICT, when
+  translating FASTCLUS. Do not import scikit-learn for this procedure unless
+  its behavior is shown to match the SAS source.
+- Preserve the output schema implied by SAS data-step options. In this project,
+  %keep_hos drops only its C variables and temporary k; it retains
+  Total_m_cnt in its output.
+- The Stage 0 Std_data_2025Jul_analysis output is created with a DATA step that
+  SETs the full Std_data_2025Jul table and drops only temporary I and the raw
+  measure_in columns. Preserve every other source column, including PROVIDER_ID,
+  Total_m_cnt, and all denominator, volume, and prediction fields. Add each
+  std_ measure column by copying its corresponding standardized raw measure.
+  Do not rebuild this output from only PROVIDER_ID and the std_ columns, and do
+  not discard source fields that SAS does not explicitly drop.
+- SAS PROC MEANS with no statistic list writes N, MIN, MAX, MEAN, and STD to
+  its OUT= table, with _TYPE_, _FREQ_, and _STAT_ columns. Do not replace that
+  output with only mean and standard deviation. _FREQ_ is the number of input
+  observations (4566 for this input), not the sum of nonmissing values across
+  all measure columns. N is the nonmissing observation count for each measure,
+  not the total number of input rows.
+- For this project's measure_average_stddev output, create exactly five rows,
+  in N, MIN, MAX, MEAN, STD order, and one column per measure. Do not produce
+  one row per measure or a _NAME_ column. Set _TYPE_ to 0 and _FREQ_ to the
+  number of rows in the input DataFrame on each of the five rows; use each
+  measure's nonmissing count for its N value.
+- In %grp_score, PROC STANDARD creates the standardized avg column, while the
+  STACKODSOUTPUT PROC MEANS step supplies Mean and StdDev to every dat2 row.
+  Preserve that cross-joined schema and do not attach DataFrame methods to a
+  Python list.
+- Keep each measure list and its count consistent: nmeasure must equal the
+  number of measure names iterated by the corresponding macro. Build temporary
+  C columns from that same list/count, and verify every listed source column
+  exists rather than indexing past the available columns.
+- A macro's OUT= result must be returned and assigned to an explicit variable
+  in the stage that calls it (for example,
+  Outcome_mortality = grp_score(...)). Do not rely on globals() inside a
+  function defined in an earlier module to publish a result into the caller's
+  module; Python functions keep the global namespace of the module where they
+  were defined.
+- Stage 0's Std_data_2025Jul_analysis drops the original measure columns and
+  keeps their standardized std_ names. In Stage 2's %report equivalent, use
+  the measure_OM, measure_OS, measure_OR, measure_PtExp, and measure_Process
+  lists unchanged; do not strip the std_ prefix or look up removed raw columns.
+  Pass those lists explicitly from Stage 2 into report and derive each count
+  with len(list); do not read nmeasure_* or measure_* from the globals of the
+  earlier Star_Macros.py module. Python functions keep that module's namespace.
+- A FASTCLUS peer group can contain no nonmissing summary scores. Do not call
+  percentile or clustering operations with an empty score array; preserve the
+  SAS empty-group result without fabricating stars or scores.
+- On a retry, treat any reported execution exception as a blocking defect.
+  Inspect its exception type, message, and translated-file line; change the
+  responsible code instead of returning the same failing construct. Do not
+  hide import or execution failures with broad exception handling, empty
+  outputs, or fabricated fallback values. A broken installed package is an
+  environment problem, not evidence that SAS logic should be changed; replace
+  that dependency only when the SAS behavior can be implemented faithfully.
 
 Project-specific input-loading requirements for Stage 0:
 - The translator inserts the input setup automatically before your Stage 0 code.
@@ -237,6 +303,37 @@ def _send(chat, message: str, usage, label: str):
     return response
 
 
+def _parse_or_repair_python(chat, python_code: str, filename: str, usage) -> str:
+    """Ask the model once to repair a syntax error before rejecting its output."""
+    for repair_number in range(2):
+        try:
+            ast.parse(python_code)
+            return python_code
+        except SyntaxError as exc:
+            if repair_number == 1:
+                raise ValueError(
+                    f"Generated {filename} has invalid Python syntax after repair: {exc}"
+                ) from exc
+
+            problem_line = (exc.text or "").rstrip()
+            repair_message = f"""The Python code you just generated for {filename} does not parse.
+Python reports: line {exc.lineno}, column {exc.offset}: {exc.msg}
+Invalid line: {problem_line}
+
+Return the complete corrected Python file only. Fix this syntax error without
+changing unrelated logic. Do not use assignment expressions (:=) inside a
+comprehension iterable; use a separate assignment statement instead.
+
+Previous generated code:
+```python
+{python_code}
+```"""
+            response = _send(chat, repair_message, usage, f"syntax repair {filename}")
+            if not response.text or not response.text.strip():
+                raise RuntimeError(f"The model returned no syntax repair for {filename}")
+            python_code = remove_markdown_fence(response.text)
+
+
 MAX_ISSUE_LINES_PER_FILE = 60
 MAX_ISSUE_LINES_TOTAL = 150
 MAX_ISSUE_LINE_CHARS = 300
@@ -286,6 +383,20 @@ def feedback_message(
     own = feedback.get(output_filename, [])
     parts = ["RETRY: your previous translation was run and its outputs were "
              "compared with the real SAS output. Fix the problems below."]
+    has_execution_crash = any(
+        "crashed while running:" in line.lower()
+        for lines in feedback.values()
+        for line in lines
+    )
+    if has_execution_crash:
+        parts.append(
+            "An execution crash is blocking: use the reported exception and "
+            "translated-file line to diagnose its cause. Do not repeat the "
+            "failing construct or conceal the error with a fallback. If the "
+            "exception is caused by a broken installed dependency, preserve "
+            "SAS semantics and remove that dependency only if an equivalent "
+            "implementation is possible."
+        )
     if first_file:
         everything = []
         for stage, lines in feedback.items():
@@ -406,6 +517,8 @@ and dependencies. Return only the Python code for this file."""
             raise RuntimeError(f"The model returned no translation for {sas_path.name}")
 
         python_code = remove_markdown_fence(response.text)
+        python_code = _parse_or_repair_python(
+            chat, python_code, output_filenames[index - 1], usage)
         if re.match(r"^0\s*[-_]", sas_path.stem):
             validate_stage0_loading(python_code)
             python_code = f"{STAGE0_SETUP}\n{python_code.lstrip()}"

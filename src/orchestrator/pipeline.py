@@ -37,13 +37,13 @@ LAST_TRANSLATION_TOKENS = VERIFICATION_OUTPUT_DIR / "last_translation_tokens.jso
 # one folder per pipeline run, holding a snapshot of every attempt
 RUN_DIR = LOG_DIR / f"run_{datetime.now():%Y%m%d_%H%M%S}"
 
-MAX_ATTEMPTS = 2
+MAX_ATTEMPTS = 5
 
 # TEMPORARY: set to True to skip calling translate_sas_files() entirely and
 # just test the orchestrator against whatever's already in translated_files/
 # (e.g. the hand-fixed stage 0). Set back to False once translation.py's
 # fixes land and you want to test real, fresh translation again.
-SKIP_TRANSLATION_FOR_TESTING = True
+SKIP_TRANSLATION_FOR_TESTING = False
 
 
 def auto_match_stage_outputs(module: object) -> list[tuple[str, str]]:
@@ -134,6 +134,18 @@ def build_issue_report(all_results: dict[str, dict]) -> dict[str, list[str]]:
                 stage_issues.append("crashed while running: " + " | ".join(n.strip() for n in result.notes))
             else:
                 stage_issues.extend(result.summary().splitlines())
+                failing_columns = [
+                    (column, comparison)
+                    for column, comparison in result.column_comparisons.items()
+                    if not comparison["passed"] and comparison.get("samples")
+                ]
+                for column, comparison in failing_columns[:3]:
+                    for sample in comparison["samples"][:2]:
+                        stage_issues.append(
+                            f"    mismatch example for {column}: "
+                            f"key={sample['key']!r}, actual={sample['actual']!r}, "
+                            f"expected={sample['expected']!r}"
+                        )
         if stage_issues:
             issues_by_stage[stage_name] = stage_issues
     return issues_by_stage
