@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import csv
 import json
-import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -122,9 +121,13 @@ def write_verification_output(
     """Write latest/ and append to accuracy_history.csv. Returns the report path."""
     out_dir = Path(out_dir)
     latest = out_dir / "latest"
-    if latest.exists():
-        shutil.rmtree(latest)  # never leave files from an older run mixed in
-    latest.mkdir(parents=True)
+    latest.mkdir(parents=True, exist_ok=True)
+    for existing_output in latest.iterdir():
+        if not existing_output.is_file() and not existing_output.is_symlink():
+            raise IsADirectoryError(
+                f"Unexpected directory in verification output folder: {existing_output}"
+            )
+        existing_output.unlink()
 
     stars = report["stars"]
     failing = [name for name, t in report["tables"].items() if not t["passed"]]
