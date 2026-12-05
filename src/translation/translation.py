@@ -62,6 +62,12 @@ Translation correctness requirements:
 - Preserve the output schema implied by SAS data-step options. In this project,
   %keep_hos drops only its C variables and temporary k; it retains
   Total_m_cnt in its output.
+- For any SAS output that can have zero rows, derive the columns from the SAS
+  input schema and DATA-step assignments, not from collected result rows.
+  Initialize empty DataFrames with those explicit columns so expected fields
+  remain available and CSV output retains its header. In this project,
+  less100_measure may be empty but still has freq and measure_name columns;
+  preserve those exact names rather than deriving columns from an empty list.
 - The Stage 0 Std_data_2025Jul_analysis output is created with a DATA step that
   SETs the full Std_data_2025Jul table and drops only temporary I and the raw
   measure_in columns. Preserve every other source column, including PROVIDER_ID,
@@ -80,6 +86,15 @@ Translation correctness requirements:
   one row per measure or a _NAME_ column. Set _TYPE_ to 0 and _FREQ_ to the
   number of rows in the input DataFrame on each of the five rows; use each
   measure's nonmissing count for its N value.
+- Translate SAS PROC TRANSPOSE with an ID variable as a wide result: without a
+  BY variable, the result has one row and one output column per distinct ID
+  value. In %nation_avg_peer, first average summary_score by the peer-group
+  column, then transpose those averages into one row. Name columns using the
+  SAS prefix and the peer ID exactly, with no extra separator; for example,
+  produce Summary_Score_Nat_peer3, Summary_Score_Nat_peer4, and
+  Summary_Score_Nat_peer5 (not three rows or names ending in _3.0). Derive
+  suffixes from the observed peer IDs, formatting integral numeric IDs as
+  integers, rather than hardcoding the peer groups.
 - In %grp_score, PROC STANDARD creates the standardized avg column, while the
   STACKODSOUTPUT PROC MEANS step supplies Mean and StdDev to every dat2 row.
   Preserve that cross-joined schema and do not attach DataFrame methods to a

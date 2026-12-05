@@ -69,7 +69,14 @@ def save_and_validate(actual_df, reference_filename, stage_name, variable_name):
     ACTUAL_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     actual_path = ACTUAL_OUTPUT_DIR / reference_filename
     actual_df.to_csv(actual_path, index=False)
-    actual_df_from_csv = pd.read_csv(actual_path)
+    if actual_df.empty and len(actual_df.columns) == 0:
+        print(
+            f"WARNING: {reference_filename} has no rows or columns; "
+            "validating the in-memory empty DataFrame."
+        )
+        actual_df_from_csv = actual_df.copy()
+    else:
+        actual_df_from_csv = pd.read_csv(actual_path)
     reference_path = REFERENCE_DIR / reference_filename
     return actual_df_from_csv, reference_path
 

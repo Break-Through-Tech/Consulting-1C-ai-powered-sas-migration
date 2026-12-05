@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+import pandas as pd
+
 from src.translation import translation
 from src.validation.validation import ValidationResult
 
@@ -23,6 +25,19 @@ def load_build_issue_report():
     namespace = {}
     exec(compile(ast.Module(body=[func], type_ignores=[]), str(PIPELINE), "exec"), namespace)
     return namespace["build_issue_report"]
+
+
+def load_save_and_validate(actual_output_dir, reference_dir):
+    """pipeline.py runs on import, so compile just this helper from its source."""
+    tree = ast.parse(PIPELINE.read_text(encoding="utf-8"))
+    func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "save_and_validate")
+    namespace = {
+        "ACTUAL_OUTPUT_DIR": actual_output_dir,
+        "REFERENCE_DIR": reference_dir,
+        "pd": pd,
+    }
+    exec(compile(ast.Module(body=[func], type_ignores=[]), str(PIPELINE), "exec"), namespace)
+    return namespace["save_and_validate"]
 
 
 def result(stage, variable, passed, notes=()):
@@ -67,6 +82,9 @@ class FeedbackTests(unittest.TestCase):
         )
         self.assertIn("MAXC, MAXITER, CONVERGE, and STRICT", translation.SYSTEM_INSTRUCTION)
         self.assertIn("it retains", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("derive the columns from the SAS", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("less100_measure may be empty", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("freq and measure_name columns", translation.SYSTEM_INSTRUCTION)
         self.assertIn("SETs the full Std_data_2025Jul table", translation.SYSTEM_INSTRUCTION)
         self.assertIn("Preserve every other source column", translation.SYSTEM_INSTRUCTION)
         self.assertIn("Do not rebuild this output from only PROVIDER_ID", translation.SYSTEM_INSTRUCTION)
@@ -77,6 +95,10 @@ class FeedbackTests(unittest.TestCase):
         self.assertIn("N is the nonmissing observation count", translation.SYSTEM_INSTRUCTION)
         self.assertIn("do not strip the std_ prefix", translation.SYSTEM_INSTRUCTION)
         self.assertIn("Pass those lists explicitly from Stage 2 into report", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("SAS PROC TRANSPOSE with an ID variable as a wide result", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("one row and one output column per distinct ID", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("Summary_Score_Nat_peer3", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("formatting integral numeric IDs as", translation.SYSTEM_INSTRUCTION)
         self.assertIn("Do not use assignment expressions (:=) inside", translation.SYSTEM_INSTRUCTION)
         self.assertIn("must equal the", translation.SYSTEM_INSTRUCTION)
         self.assertIn("Outcome_mortality = grp_score(...)", translation.SYSTEM_INSTRUCTION)
@@ -155,6 +177,23 @@ class IssueReportTests(unittest.TestCase):
         self.assertTrue(any("Star_2025jul" in line for line in report["2 - stage.py"]))
         self.assertTrue(any("crashed while running" in line for line in report["2 - stage.py"]))
         self.assertIn("__coverage__", report)
+
+    def test_columnless_empty_output_does_not_crash_csv_validation(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            actual_dir = root / "actual"
+            reference_dir = root / "reference"
+            actual_dir.mkdir()
+            reference_dir.mkdir()
+            save_and_validate = load_save_and_validate(actual_dir, reference_dir)
+            empty_frame = pd.DataFrame()
+
+            validated_frame, _ = save_and_validate(
+                empty_frame, "empty.csv", "stage.py", "empty_output")
+
+            self.assertTrue(validated_frame.empty)
+            self.assertEqual(list(validated_frame.columns), [])
+            self.assertTrue((actual_dir / "empty.csv").exists())
 
     def test_issue_report_includes_bounded_actual_expected_examples(self):
         failing_result = result("0 - stage.py", "table", False)
