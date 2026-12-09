@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+import pandas as pd
+
 from src.translation import translation
 from src.validation.validation import ValidationResult
 
@@ -23,6 +25,19 @@ def load_build_issue_report():
     namespace = {}
     exec(compile(ast.Module(body=[func], type_ignores=[]), str(PIPELINE), "exec"), namespace)
     return namespace["build_issue_report"]
+
+
+def load_save_and_validate(actual_output_dir, reference_dir):
+    """pipeline.py runs on import, so compile just this helper from its source."""
+    tree = ast.parse(PIPELINE.read_text(encoding="utf-8"))
+    func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "save_and_validate")
+    namespace = {
+        "ACTUAL_OUTPUT_DIR": actual_output_dir,
+        "REFERENCE_DIR": reference_dir,
+        "pd": pd,
+    }
+    exec(compile(ast.Module(body=[func], type_ignores=[]), str(PIPELINE), "exec"), namespace)
+    return namespace["save_and_validate"]
 
 
 def result(stage, variable, passed, notes=()):
@@ -60,6 +75,34 @@ class FeedbackTests(unittest.TestCase):
     def test_pipeline_detects_the_feedback_parameter(self):
         self.assertIn("feedback", inspect.signature(translation.translate_sas_files).parameters)
 
+    def test_system_prompt_preserves_fastclus_semantics(self):
+        self.assertIn(
+            "SAS PROC FASTCLUS is not automatically",
+            translation.SYSTEM_INSTRUCTION,
+        )
+        self.assertIn("MAXC, MAXITER, CONVERGE, and STRICT", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("it retains", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("derive the columns from the SAS", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("less100_measure may be empty", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("freq and measure_name columns", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("SETs the full Std_data_2025Jul table", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("Preserve every other source column", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("Do not rebuild this output from only PROVIDER_ID", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("N, MIN, MAX, MEAN, and STD", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("do not attach DataFrame methods", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("_FREQ_ is the number of input", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("exactly five rows", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("N is the nonmissing observation count", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("do not strip the std_ prefix", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("Pass those lists explicitly from Stage 2 into report", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("SAS PROC TRANSPOSE with an ID variable as a wide result", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("one row and one output column per distinct ID", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("Summary_Score_Nat_peer3", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("formatting integral numeric IDs as", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("Do not use assignment expressions (:=) inside", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("must equal the", translation.SYSTEM_INSTRUCTION)
+        self.assertIn("Outcome_mortality = grp_score(...)", translation.SYSTEM_INSTRUCTION)
+
     def test_no_feedback_means_no_retry_text(self):
         messages = self.run_translator()
         self.assertEqual(len(messages), len(FILES) + 1)  # + the README request
@@ -93,6 +136,20 @@ class FeedbackTests(unittest.TestCase):
             self.assertNotIn("_previous_module", retry)         # stage loader
             self.assertNotIn("Input setup supplied by the translation tool", retry)  # Stage 0 setup
 
+    def test_retry_tells_model_to_address_execution_crash(self):
+        messages = self.run_translator(feedback={
+            OUTPUTS[0]: [
+                "crashed while running: Stage crashed: AttributeError: "
+                "Module 'scipy' has no attribute '_lib' | "
+                "at Star_Macros.py line 6: from sklearn.cluster import KMeans"
+            ],
+        })
+
+        self.assertIn("An execution crash is blocking", messages[0])
+        self.assertIn("Do not repeat the failing construct", messages[0])
+        self.assertIn("Module 'scipy' has no attribute '_lib'", messages[0])
+        self.assertIn("Star_Macros.py line 6", messages[0])
+
     def test_long_issue_lists_are_capped(self):
         lines = [f"issue {i}" for i in range(translation.MAX_ISSUE_LINES_PER_FILE + 5)]
         text = translation._format_issues(lines, translation.MAX_ISSUE_LINES_PER_FILE)
@@ -120,6 +177,83 @@ class IssueReportTests(unittest.TestCase):
         self.assertTrue(any("Star_2025jul" in line for line in report["2 - stage.py"]))
         self.assertTrue(any("crashed while running" in line for line in report["2 - stage.py"]))
         self.assertIn("__coverage__", report)
+
+    def test_columnless_empty_output_does_not_crash_csv_validation(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            actual_dir = root / "actual"
+            reference_dir = root / "reference"
+            actual_dir.mkdir()
+            reference_dir.mkdir()
+            save_and_validate = load_save_and_validate(actual_dir, reference_dir)
+            empty_frame = pd.DataFrame()
+
+            validated_frame, _ = save_and_validate(
+                empty_frame, "empty.csv", "stage.py", "empty_output")
+
+            self.assertTrue(validated_frame.empty)
+            self.assertEqual(list(validated_frame.columns), [])
+            self.assertTrue((actual_dir / "empty.csv").exists())
+
+    def test_issue_report_includes_bounded_actual_expected_examples(self):
+        failing_result = result("0 - stage.py", "table", False)
+        failing_result.column_comparisons = {
+            "score": {
+                "passed": False,
+                "mismatch_count": 3,
+                "mismatch_rate": 1.0,
+                "max_absolute_difference": 3.0,
+                "samples": [
+                    {"key": "A", "actual": 1.5, "expected": 1.0},
+                    {"key": "B", "actual": 3.0, "expected": 2.0},
+                    {"key": "C", "actual": 4.0, "expected": 4.0},
+                ],
+            }
+        }
+        build_issue_report = load_build_issue_report()
+
+        report = build_issue_report({"0 - stage.py": {"table": failing_result}})
+        report_text = "\n".join(report["0 - stage.py"])
+
+        self.assertIn(
+            "mismatch example for score: key='A', actual=1.5, expected=1.0",
+            report_text,
+        )
+        self.assertIn(
+            "mismatch example for score: key='B', actual=3.0, expected=2.0",
+            report_text,
+        )
+        self.assertNotIn(
+            "mismatch example for score: key='C', actual=4.0, expected=4.0",
+            report_text,
+        )
+
+
+class SyntaxRepairTests(unittest.TestCase):
+    def test_invalid_syntax_is_repaired_before_translation_continues(self):
+        class RepairChat:
+            def __init__(self):
+                self.messages = []
+                self.responses = iter([
+                    "source = items\nvalues = [item for item in source]\n",
+                ])
+
+            def send_message(self, message):
+                self.messages.append(message)
+                return SimpleNamespace(text=next(self.responses), usage_metadata=None)
+
+        chat = RepairChat()
+        repaired = translation._parse_or_repair_python(
+            chat,
+            "values = [item for item in source := items]\n",
+            "example.py",
+            usage=None,
+        )
+
+        self.assertEqual(repaired, "source = items\nvalues = [item for item in source]")
+        self.assertEqual(len(chat.messages), 1)
+        self.assertIn("line 1", chat.messages[0])
+        self.assertIn("Do not use assignment expressions", chat.messages[0])
 
 
 if __name__ == "__main__":
